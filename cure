@@ -1,0 +1,2454 @@
+do
+    local L = game:GetService("Lighting")
+    local on = true
+    local saved = {}
+    local function kill(o)
+        if not on then return end
+        if o:IsA("BlurEffect") and o.Name ~= "BearCrisp" then
+            if saved[o] == nil then saved[o] = {o.Enabled, o.Size} end
+            o.Enabled = false
+            o.Size = 0
+        elseif o:IsA("DepthOfFieldEffect") then
+            if saved[o] == nil then saved[o] = {o.Enabled} end
+            o.Enabled = false
+        end
+    end
+    local crisp = Instance.new("ColorCorrectionEffect")
+    crisp.Name = "BearCrisp"
+    crisp.Contrast = 0.05
+    crisp.Saturation = 0.04
+    local oldQ
+    local function apply()
+        if on then
+            for _, d in ipairs(L:GetDescendants()) do kill(d) end
+            pcall(function()
+                if oldQ == nil then oldQ = settings().Rendering.QualityLevel end
+                settings().Rendering.QualityLevel = Enum.QualityLevel.Level21
+            end)
+            crisp.Parent = L
+        else
+            for o, v in pairs(saved) do
+                if o.Parent then
+                    pcall(function()
+                        o.Enabled = v[1]
+                        if v[2] then o.Size = v[2] end
+                    end)
+                end
+            end
+            saved = {}
+            crisp.Parent = nil
+            pcall(function() if oldQ then settings().Rendering.QualityLevel = oldQ end end)
+        end
+    end
+    apply()
+    local c = L.DescendantAdded:Connect(function(o) task.defer(kill, o) end)
+    _G.BearSetNoBlur = function(v) on = v and true or false apply() end
+    _G.BearClearStop = function()
+        on = false
+        pcall(apply)
+        pcall(function() c:Disconnect() end)
+        pcall(function() crisp:Destroy() end)
+    end
+end
+local BEAR_SOUND_ID = ""
+local BEAR_SOUND_VOLUME = 0.6
+local function bearSound()
+    if BEAR_SOUND_ID == "" then return end
+    pcall(function()
+        local s = Instance.new("Sound")
+        s.SoundId = BEAR_SOUND_ID
+        s.Volume = BEAR_SOUND_VOLUME
+        s.Parent = game:GetService("SoundService")
+        s.Ended:Connect(function() s:Destroy() end)
+        s:Play()
+        game:GetService("Debris"):AddItem(s, 8)
+    end)
+end
+do
+    local okDraw = pcall(function()
+        local d = Drawing.new("Line")
+        if d.Remove then d:Remove() end
+    end)
+    if not okDraw then
+        Drawing = {
+            new = function()
+                return setmetatable({}, {__index = function() return function() end end})
+            end
+        }
+    end
+end
+
+local NYM_CONNS = {}
+local function trackSvc(svc)
+    local tf = typeof or type
+    return setmetatable({}, {__index = function(_, k)
+        local v = svc[k]
+        if tf(v) == "RBXScriptSignal" then
+            return {
+                Connect = function(_, fn)
+                    local c = v:Connect(fn)
+                    table.insert(NYM_CONNS, c)
+                    return c
+                end,
+                Once = function(_, fn) return v:Once(fn) end,
+                Wait = function() return v:Wait() end,
+            }
+        end
+        if type(v) == "function" then
+            return function(_, ...) return v(svc, ...) end
+        end
+        return v
+    end})
+end
+local Players = trackSvc(game:GetService("Players"))
+local Player = Players.LocalPlayer
+local PlayerGui = Player:WaitForChild("PlayerGui")
+local UserInputService = trackSvc(game:GetService("UserInputService"))
+local RunService = trackSvc(game:GetService("RunService"))
+local TweenService = game:GetService("TweenService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+local cam = workspace.CurrentCamera
+local mouse = Player:GetMouse()
+
+local lightBlue = Color3.fromRGB(246, 190, 206)
+local lightPink = Color3.fromRGB(255, 252, 244)
+local deepBlue = Color3.fromRGB(122, 82, 70)
+local cardBase = Color3.fromRGB(255, 244, 222)
+local textBlue = Color3.fromRGB(92, 58, 50)
+local white = Color3.fromRGB(255, 250, 240)
+
+local customFont = Enum.Font.FredokaOne
+local NYM = {hooks = {}, dead = false}
+local DisableCamlock
+
+_G.FOV_RADIUS = 100
+_G.ShowFOV = false
+_G.RevolverBypass = false
+_G.WallCheck = false
+_G.SilentAimEnabled = true
+_G.KnockCheck = false
+_G.Whitelist = _G.Whitelist or {}
+_G.BulletSpreadAmount = 100
+
+_G.CamlockEnabled = false
+_G.CamlockToggleKey = "C"
+_G.CamlockMode = "Toggle"
+_G.CamlockAutoToggle = false
+_G.CamlockUseRMB = false
+_G.CamlockHitPart = "HumanoidRootPart"
+_G.CamlockEasingStyle = "Quad"
+_G.CamlockEasingDirection = "Out"
+_G.CamlockFOVRadius = 1000
+_G.CamlockClosestPointMode = "Default"
+_G.CamlockClosestPointScale = 0
+_G.CamlockSmoothness = 0.18
+_G.CamlockPullStrengthEnabled = false
+_G.CamlockPullStrengthBaseValue = 0
+_G.CamlockPullStrengthMoveValue = 0
+_G.CamlockPredictionEnabled = false
+_G.CamlockPredictionX = 0
+_G.CamlockPredictionY = 0
+_G.CamlockPredictionZ = 0
+_G.CamlockMaxDistance = 0
+_G.CamlockConditionsForceField = false
+_G.CamlockConditionsVisible = false
+_G.CamlockConditionsCarried = false
+_G.CamlockConditionsKnocked = false
+_G.CamlockConditionsSelfKnocked = false
+
+
+local aimPart = "Head"
+
+local AllHitPartOptions = {
+    "Head", "UpperTorso", "LowerTorso", "HumanoidRootPart",
+    "LeftUpperArm", "RightUpperArm", "LeftLowerArm", "RightLowerArm",
+    "LeftUpperLeg", "RightUpperLeg", "LeftLowerLeg", "RightLowerLeg",
+    "LeftFoot", "RightFoot", "LeftHand", "RightHand", "Closest Point"
+}
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.DisplayOrder = 100
+screenGui.Name = "BearUI"
+do
+    local parentGui
+    pcall(function() if gethui then parentGui = gethui() end end)
+    if not parentGui then pcall(function() parentGui = game:GetService("CoreGui") end) end
+    parentGui = parentGui or PlayerGui
+    for _, p in ipairs({parentGui, PlayerGui}) do
+        pcall(function()
+            local o = p:FindFirstChild("BearUI")
+            if o then o:Destroy() end
+        end)
+    end
+    local ok = pcall(function() screenGui.Parent = parentGui end)
+    if not ok or not screenGui.Parent then screenGui.Parent = PlayerGui end
+end
+
+do
+    local B64 = {}
+    local chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    local lut = {}
+    for i = 1, 64 do lut[string.byte(chars, i)] = i - 1 end
+    local function b64dec(str)
+        local out, n = {}, 0
+        local len = #str
+        local pad = 0
+        if string.sub(str, -2) == "==" then pad = 2 elseif string.sub(str, -1) == "=" then pad = 1 end
+        for i = 1, len, 4 do
+            local a, b, c, d = string.byte(str, i, i + 3)
+            local v = (lut[a] or 0) * 262144 + (lut[b] or 0) * 4096 + (lut[c] or 0) * 64 + (lut[d] or 0)
+            n = n + 1
+            out[n] = string.char(math.floor(v / 65536) % 256, math.floor(v / 256) % 256, v % 256)
+        end
+        local res = table.concat(out)
+        if pad > 0 then res = string.sub(res, 1, #res - pad) end
+        return res
+    end
+    local folder = "bear_assets"
+    pcall(function()
+        if makefolder and not (isfolder and isfolder(folder)) then makefolder(folder) end
+    end)
+    local cache = {}
+    function NYM.img(name)
+        if cache[name] ~= nil then return cache[name] end
+        local res = ""
+        pcall(function()
+            if writefile and getcustomasset and B64[name] then
+                local path = folder .. "/" .. name .. ".png"
+                writefile(path, b64dec(B64[name]))
+                res = getcustomasset(path)
+            end
+        end)
+        cache[name] = res
+        return res
+    end
+    local STICKER_IDS = {"87400349567421", "136007688004812"}
+    local PICK = {swan = 2, angel = 1, bear = 1, bunny = 2}
+    function NYM.pic(parent, name, w, h, x, y, z, ax, ay, rot)
+        local id = STICKER_IDS[PICK[name] or 1]
+        local im = Instance.new("ImageLabel")
+        im.Name = "Sticker_" .. name
+        im.Size = UDim2.new(0, w, 0, h)
+        im.Position = x
+        im.AnchorPoint = Vector2.new(ax or 0, ay or 0)
+        im.BackgroundTransparency = 1
+        im.Image = "rbxthumb://type=Asset&id=" .. id .. "&w=420&h=420"
+        im.ScaleType = Enum.ScaleType.Fit
+        im.Rotation = rot or 0
+        im.ZIndex = z or 4
+        im.Parent = parent
+        return im
+    end
+end
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+
+local cardContainer = Instance.new("Frame")
+cardContainer.Name = "CardContainer"
+cardContainer.Size = UDim2.new(0, 580, 0, 450)
+cardContainer.AnchorPoint = Vector2.new(0.5, 0.5)
+cardContainer.Position = UDim2.new(0.5, 0, 0.5, 0)
+cardContainer.BackgroundColor3 = cardBase
+cardContainer.BorderSizePixel = 0
+cardContainer.BackgroundTransparency = 1
+cardContainer.ClipsDescendants = true
+cardContainer.Parent = screenGui
+
+TweenService:Create(cardContainer, TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {BackgroundTransparency = 0}):Play()
+
+local cardCorner = Instance.new("UICorner")
+cardCorner.CornerRadius = UDim.new(0, 24)
+cardCorner.Parent = cardContainer
+
+local uiStroke = Instance.new("UIStroke")
+uiStroke.Color = lightBlue
+uiStroke.Thickness = 3
+uiStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+uiStroke.LineJoinMode = Enum.LineJoinMode.Round
+uiStroke.Parent = cardContainer
+
+local dotsContainer = Instance.new("Frame")
+dotsContainer.Name = "DotsContainer"
+dotsContainer.Size = UDim2.new(1, 0, 1, 0)
+dotsContainer.BackgroundTransparency = 1
+dotsContainer.ClipsDescendants = true
+dotsContainer.ZIndex = 1
+dotsContainer.Parent = cardContainer
+
+local activeDots = {}
+local rng = Random.new()
+
+for i = 1, 55 do
+    local size = rng:NextInteger(4, 8)
+    local alpha = rng:NextNumber(0.35, 0.65)
+    local dot = Instance.new("Frame")
+    dot.Size = UDim2.new(0, size, 0, size)
+    dot.Position = UDim2.new(0, rng:NextInteger(0, 580), 0, rng:NextInteger(0, 450))
+    dot.BackgroundColor3 = lightBlue
+    dot.BackgroundTransparency = alpha
+    dot.BorderSizePixel = 0
+    dot.ZIndex = 1
+    dot.Parent = dotsContainer
+    local dotCorner = Instance.new("UICorner")
+    dotCorner.CornerRadius = UDim.new(1, 0)
+    dotCorner.Parent = dot
+    table.insert(activeDots, {
+        Frame = dot,
+        Speed = rng:NextNumber(15, 35),
+        Drift = rng:NextNumber(-8, 8),
+        XBase = dot.Position.X.Offset,
+        YPos = dot.Position.Y.Offset
+    })
+end
+
+RunService.RenderStepped:Connect(function(dt)
+    for _, dotData in ipairs(activeDots) do
+        dotData.YPos = dotData.YPos + (dotData.Speed * dt)
+        if dotData.YPos > 450 then
+            dotData.YPos = -10
+            dotData.XBase = rng:NextInteger(0, 580)
+        end
+        local driftOffset = math.sin(tick() + dotData.XBase) * 5
+        dotData.Frame.Position = UDim2.new(0, dotData.XBase + driftOffset, 0, dotData.YPos)
+    end
+end)
+
+local header = Instance.new("Frame")
+header.Name = "Header"
+header.Size = UDim2.new(1, -20, 0, 60)
+header.Position = UDim2.new(0, 10, 0, 10)
+header.BackgroundColor3 = lightBlue
+header.BorderSizePixel = 0
+header.ZIndex = 2
+header.Parent = cardContainer
+
+local headerCorner = Instance.new("UICorner")
+headerCorner.CornerRadius = UDim.new(0, 18)
+headerCorner.Parent = header
+
+do
+    local g = Instance.new("UIGradient")
+    g.Color = ColorSequence.new(Color3.fromRGB(236, 140, 170), Color3.fromRGB(250, 196, 212))
+    g.Rotation = 20
+    g.Parent = header
+    local gc = Instance.new("UIGradient")
+    gc.Color = ColorSequence.new(Color3.fromRGB(255, 250, 238), Color3.fromRGB(255, 232, 205))
+    gc.Rotation = 70
+    gc.Parent = cardContainer
+end
+
+
+
+do
+    local t = Instance.new("TextLabel")
+    t.Name = "BearTitle"
+    t.Size = UDim2.new(0, 220, 0, 48)
+    t.Position = UDim2.new(0, 84, 0, 6)
+    t.TextXAlignment = Enum.TextXAlignment.Left
+    t.BackgroundTransparency = 1
+    t.Text = "bear"
+    t.TextColor3 = lightPink
+    t.Font = customFont
+    t.TextSize = 36
+    t.ZIndex = 4
+    t.Parent = header
+    local st = Instance.new("UIStroke")
+    st.Color = deepBlue
+    st.Thickness = 2
+    st.Parent = t
+    NYM.pic(header, "swan", 64, 34, UDim2.new(1, -52, 0, 13), 0, 4, 1, 0)
+    NYM.pic(header, "angel", 62, 41, UDim2.new(0, 12, 0, 10), 0, 4, 0, 0)
+end
+
+local navTabs = Instance.new("Frame")
+navTabs.Name = "NavTabs"
+navTabs.Size = UDim2.new(0, 128, 1, -125)
+navTabs.Position = UDim2.new(0, 10, 0, 80)
+navTabs.BackgroundTransparency = 1
+navTabs.ZIndex = 3
+navTabs.Parent = cardContainer
+
+local navListLayout = Instance.new("UIListLayout")
+navListLayout.FillDirection = Enum.FillDirection.Vertical
+navListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+navListLayout.VerticalAlignment = Enum.VerticalAlignment.Top
+navListLayout.Padding = UDim.new(0, 6)
+navListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+navListLayout.Parent = navTabs
+
+local function applyTextGlow(textLabel, glowColor)
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = glowColor or lightBlue
+    stroke.Thickness = 1.2
+    stroke.Transparency = 0.6
+    stroke.Parent = textLabel
+end
+
+local function createTabButton(name, text, iconText, layoutOrder)
+    local btn = Instance.new("TextButton")
+    btn.Name = name
+    btn.Size = UDim2.new(1, -4, 0, 34)
+    btn.LayoutOrder = layoutOrder
+    btn.BackgroundColor3 = white
+    btn.BorderSizePixel = 2
+    btn.BorderColor3 = lightBlue
+    btn.Text = text
+    btn.TextColor3 = textBlue
+    btn.Font = customFont
+    btn.TextSize = 15
+    btn.AutoButtonColor = false
+    btn.ZIndex = 4
+    btn.Parent = navTabs
+    applyTextGlow(btn, lightBlue)
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 14)
+    corner.Parent = btn
+    return btn
+end
+
+local tabHomepage = createTabButton("TabHomepage", "homepage", "", 1)
+local tabCamlock = createTabButton("TabCamlock", "camlock", "", 2)
+local tabSilentAim = createTabButton("TabSilentAim", "silent aim", "", 4)
+local tabVisual = createTabButton("TabVisual", "visual", "", 6)
+local tabChar = createTabButton("TabChar", "char", "", 7)
+local tabHC = createTabButton("TabHC", "hood customs", "", 4)
+local tabFlame = createTabButton("TabFlame", "flamelock", "", 5)
+local tabDev = createTabButton("TabDev", "developers", "", 8)
+
+local innerCube = Instance.new("Frame")
+innerCube.Name = "InnerCube"
+innerCube.Size = UDim2.new(1, -160, 1, -125)
+innerCube.Position = UDim2.new(0, 148, 0, 80)
+innerCube.BackgroundColor3 = white
+innerCube.BorderSizePixel = 2
+innerCube.BorderColor3 = lightBlue
+innerCube.ZIndex = 2
+innerCube.Parent = cardContainer
+
+local innerCubeCorner = Instance.new("UICorner")
+innerCubeCorner.CornerRadius = UDim.new(0, 16)
+innerCubeCorner.Parent = innerCube
+
+local contentBody = Instance.new("Frame")
+contentBody.Name = "ContentBody"
+contentBody.Size = UDim2.new(1, -20, 1, -20)
+contentBody.Position = UDim2.new(0, 10, 0, 10)
+contentBody.BackgroundTransparency = 1
+contentBody.ZIndex = 3
+contentBody.Parent = innerCube
+
+local mainContent = Instance.new("Frame")
+mainContent.Name = "MainContent"
+mainContent.Size = UDim2.new(1, 0, 1, 0)
+mainContent.Position = UDim2.new(0, 0, 0, 0)
+mainContent.BackgroundTransparency = 1
+mainContent.ZIndex = 3
+mainContent.Parent = contentBody
+
+local createdPanels = {}
+
+local function createPillToggle(parent, nameText, posY, initialState, callback)
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Name = nameText
+    toggleBtn.Size = UDim2.new(1, -10, 0, 36)
+    toggleBtn.Position = UDim2.new(0, 5, 0, posY)
+    toggleBtn.BackgroundColor3 = initialState and cardBase or white
+    toggleBtn.BorderSizePixel = 1
+    toggleBtn.BorderColor3 = lightBlue
+    toggleBtn.Text = "  " .. nameText .. ": " .. (initialState and "ON" or "OFF")
+    toggleBtn.TextColor3 = textBlue
+    toggleBtn.Font = customFont
+    toggleBtn.TextSize = 15
+    toggleBtn.TextXAlignment = Enum.TextXAlignment.Left
+    toggleBtn.AutoButtonColor = false
+    toggleBtn.ZIndex = 5
+    toggleBtn.Parent = parent
+    applyTextGlow(toggleBtn, lightBlue)
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 18)
+    corner.Parent = toggleBtn
+    local pillTrack = Instance.new("Frame")
+    pillTrack.Size = UDim2.new(0, 38, 0, 20)
+    pillTrack.Position = UDim2.new(1, -44, 0.5, -10)
+    pillTrack.BackgroundColor3 = initialState and deepBlue or lightBlue
+    pillTrack.BorderSizePixel = 0
+    pillTrack.ZIndex = 6
+    pillTrack.Parent = toggleBtn
+    local trackCorner = Instance.new("UICorner")
+    trackCorner.CornerRadius = UDim.new(1, 0)
+    trackCorner.Parent = pillTrack
+    local pillKnob = Instance.new("Frame")
+    pillKnob.Size = UDim2.new(0, 16, 0, 16)
+    pillKnob.Position = UDim2.new(initialState and 1 or 0, initialState and -18 or 2, 0.5, -8)
+    pillKnob.BackgroundColor3 = lightPink
+    pillKnob.BorderSizePixel = 0
+    pillKnob.ZIndex = 7
+    pillKnob.Parent = pillTrack
+    local knobCorner = Instance.new("UICorner")
+    knobCorner.CornerRadius = UDim.new(1, 0)
+    knobCorner.Parent = pillKnob
+
+    toggleBtn.MouseButton1Click:Connect(function()
+        initialState = not initialState
+        local twInfo = TweenInfo.new(0.2, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+        if initialState then
+            toggleBtn.Text = "  " .. nameText .. ": ON"
+            TweenService:Create(toggleBtn, twInfo, {BackgroundColor3 = cardBase}):Play()
+            TweenService:Create(pillTrack, twInfo, {BackgroundColor3 = deepBlue}):Play()
+            TweenService:Create(pillKnob, twInfo, {Position = UDim2.new(1, -18, 0.5, -8)}):Play()
+        else
+            toggleBtn.Text = "  " .. nameText .. ": OFF"
+            TweenService:Create(toggleBtn, twInfo, {BackgroundColor3 = white}):Play()
+            TweenService:Create(pillTrack, twInfo, {BackgroundColor3 = lightBlue}):Play()
+            TweenService:Create(pillKnob, twInfo, {Position = UDim2.new(0, 2, 0.5, -8)}):Play()
+        end
+        callback(initialState)
+    end)
+end
+
+local function createSliderDial(parent, nameText, posY, minVal, maxVal, defaultVal, callback, isFloat)
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(1, -10, 0, 44)
+    frame.Position = UDim2.new(0, 5, 0, posY)
+    frame.BackgroundColor3 = white
+    frame.BorderSizePixel = 1
+    frame.BorderColor3 = lightBlue
+    frame.ZIndex = 5
+    frame.Parent = parent
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 16)
+    corner.Parent = frame
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -20, 0, 20)
+    label.Position = UDim2.new(0, 10, 0, 2)
+    label.BackgroundTransparency = 1
+    label.Text = nameText .. ": " .. (isFloat and string.format("%.3f", defaultVal) or tostring(defaultVal))
+    label.TextColor3 = textBlue
+    label.Font = customFont
+    label.TextSize = 14
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.ZIndex = 6
+    label.Parent = frame
+    applyTextGlow(label, lightBlue)
+    local trackBtn = Instance.new("TextButton")
+    trackBtn.Size = UDim2.new(1, -20, 0, 12)
+    trackBtn.Position = UDim2.new(0, 10, 0, 24)
+    trackBtn.BackgroundColor3 = cardBase
+    trackBtn.BorderSizePixel = 0
+    trackBtn.Text = ""
+    trackBtn.AutoButtonColor = false
+    trackBtn.ZIndex = 6
+    trackBtn.Parent = frame
+    local trackCorner = Instance.new("UICorner")
+    trackCorner.CornerRadius = UDim.new(1, 0)
+    trackCorner.Parent = trackBtn
+    local fill = Instance.new("Frame")
+    local startPct = math.clamp((defaultVal - minVal) / (maxVal - minVal), 0, 1)
+    fill.Size = UDim2.new(startPct, 0, 1, 0)
+    fill.BackgroundColor3 = deepBlue
+    fill.BorderSizePixel = 0
+    fill.ZIndex = 7
+    fill.Parent = trackBtn
+    local fillCorner = Instance.new("UICorner")
+    fillCorner.CornerRadius = UDim.new(1, 0)
+    fillCorner.Parent = fill
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 16, 0, 16)
+    knob.Position = UDim2.new(startPct, -8, 0.5, -8)
+    knob.BackgroundColor3 = deepBlue
+    knob.BorderSizePixel = 0
+    knob.ZIndex = 8
+    knob.Parent = trackBtn
+    local knobCorner = Instance.new("UICorner")
+    knobCorner.CornerRadius = UDim.new(1, 0)
+    knobCorner.Parent = knob
+    local draggingSlider = false
+    local function updateSlider(input)
+        local absPos = trackBtn.AbsolutePosition.X
+        local absSize = trackBtn.AbsoluteSize.X
+        local mouseX = input.Position.X
+        local percent = math.clamp((mouseX - absPos) / absSize, 0, 1)
+        local val = minVal + (maxVal - minVal) * percent
+        if isFloat then val = tonumber(string.format("%.3f", val)) else val = math.floor(val) end
+        fill.Size = UDim2.new(percent, 0, 1, 0)
+        knob.Position = UDim2.new(percent, -8, 0.5, -8)
+        label.Text = nameText .. ": " .. (isFloat and string.format("%.3f", val) or tostring(val))
+        callback(val)
+    end
+    trackBtn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            draggingSlider = true
+            updateSlider(input)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if draggingSlider and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            updateSlider(input)
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            draggingSlider = false
+        end
+    end)
+end
+
+local function createDropdown(parent, nameText, posY, options, currentVal, callback)
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(1, -10, 0, 36)
+    frame.Position = UDim2.new(0, 5, 0, posY)
+    frame.BackgroundColor3 = white
+    frame.BorderSizePixel = 1
+    frame.BorderColor3 = lightBlue
+    frame.ZIndex = 5
+    frame.Parent = parent
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 16)
+    corner.Parent = frame
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(0, 100, 0, 20)
+    label.Position = UDim2.new(0, 10, 0.5, -10)
+    label.BackgroundTransparency = 1
+    label.Text = nameText
+    label.TextColor3 = textBlue
+    label.Font = customFont
+    label.TextSize = 14
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.ZIndex = 6
+    label.Parent = frame
+    applyTextGlow(label, lightBlue)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, -120, 0, 28)
+    btn.Position = UDim2.new(0, 110, 0.5, -14)
+    btn.BackgroundColor3 = cardBase
+    btn.BorderSizePixel = 1
+    btn.BorderColor3 = lightBlue
+    btn.Text = tostring(currentVal)
+    btn.TextColor3 = textBlue
+    btn.Font = customFont
+    btn.TextSize = 13
+    btn.AutoButtonColor = false
+    btn.ZIndex = 6
+    btn.Parent = frame
+    local dropdownCorner = Instance.new("UICorner")
+    dropdownCorner.CornerRadius = UDim.new(0, 10)
+    dropdownCorner.Parent = btn
+    local dropdownContainer = Instance.new("Frame")
+    dropdownContainer.Size = UDim2.new(1, -120, 0, #options * 26)
+    dropdownContainer.Position = UDim2.new(0, 110, 0, 22)
+    dropdownContainer.BackgroundColor3 = white
+    dropdownContainer.BorderSizePixel = 1
+    dropdownContainer.BorderColor3 = lightPink
+    dropdownContainer.Visible = false
+    dropdownContainer.ZIndex = 20
+    dropdownContainer.Parent = frame
+    local containerCorner = Instance.new("UICorner")
+    containerCorner.CornerRadius = UDim.new(0, 10)
+    containerCorner.Parent = dropdownContainer
+    local listLayout = Instance.new("UIListLayout")
+    listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    listLayout.Parent = dropdownContainer
+    btn.MouseButton1Click:Connect(function()
+        dropdownContainer.Visible = not dropdownContainer.Visible
+    end)
+    for _, opt in ipairs(options) do
+        local optBtn = Instance.new("TextButton")
+        optBtn.Size = UDim2.new(1, 0, 0, 24)
+        optBtn.BackgroundColor3 = white
+        optBtn.BorderSizePixel = 0
+        optBtn.Text = tostring(opt)
+        optBtn.TextColor3 = textBlue
+        optBtn.Font = customFont
+        optBtn.TextSize = 12
+        optBtn.AutoButtonColor = false
+        optBtn.ZIndex = 21
+        optBtn.Parent = dropdownContainer
+        optBtn.MouseButton1Click:Connect(function()
+            btn.Text = tostring(opt)
+            dropdownContainer.Visible = false
+            callback(opt)
+        end)
+    end
+end
+
+local function createKeybind(parent, nameText, posY, currentKey, callback)
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(1, -10, 0, 36)
+    frame.Position = UDim2.new(0, 5, 0, posY)
+    frame.BackgroundColor3 = white
+    frame.BorderSizePixel = 1
+    frame.BorderColor3 = lightBlue
+    frame.ZIndex = 5
+    frame.Parent = parent
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 16)
+    corner.Parent = frame
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(0, 100, 0, 20)
+    label.Position = UDim2.new(0, 10, 0.5, -10)
+    label.BackgroundTransparency = 1
+    label.Text = nameText
+    label.TextColor3 = textBlue
+    label.Font = customFont
+    label.TextSize = 14
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.ZIndex = 6
+    label.Parent = frame
+    applyTextGlow(label, lightBlue)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, -120, 0, 28)
+    btn.Position = UDim2.new(0, 110, 0.5, -14)
+    btn.BackgroundColor3 = cardBase
+    btn.BorderSizePixel = 1
+    btn.BorderColor3 = lightBlue
+    btn.Text = "[" .. tostring(currentKey) .. "]"
+    btn.TextColor3 = textBlue
+    btn.Font = customFont
+    btn.TextSize = 13
+    btn.AutoButtonColor = false
+    btn.ZIndex = 6
+    btn.Parent = frame
+    local btnCorner = Instance.new("UICorner")
+    btnCorner.CornerRadius = UDim.new(0, 10)
+    btnCorner.Parent = btn
+    local listening = false
+    btn.MouseButton1Click:Connect(function()
+        listening = true
+        btn.Text = "..."
+    end)
+    UserInputService.InputBegan:Connect(function(input, gameProcessed)
+        if listening and not gameProcessed then
+            if input.UserInputType == Enum.UserInputType.Keyboard then
+                listening = false
+                btn.Text = "[" .. input.KeyCode.Name .. "]"
+                callback(input.KeyCode.Name)
+            end
+        end
+    end)
+end
+
+local function createButton(parent, text, posY, callback)
+    local b = Instance.new("TextButton")
+    b.Name = text
+    b.Size = UDim2.new(1, -10, 0, 34)
+    b.Position = UDim2.new(0, 5, 0, posY)
+    b.BackgroundColor3 = cardBase
+    b.BorderSizePixel = 1
+    b.BorderColor3 = lightBlue
+    b.Text = text
+    b.TextColor3 = textBlue
+    b.Font = customFont
+    b.TextSize = 15
+    b.AutoButtonColor = true
+    b.ZIndex = 5
+    b.Parent = parent
+    applyTextGlow(b, lightBlue)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 16)
+    c.Parent = b
+    b.Activated:Connect(function() pcall(callback) end)
+    return b
+end
+
+local function createTextBox(parent, nameText, posY, default, callback)
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(1, -10, 0, 36)
+    frame.Position = UDim2.new(0, 5, 0, posY)
+    frame.BackgroundColor3 = white
+    frame.BorderSizePixel = 1
+    frame.BorderColor3 = lightBlue
+    frame.ZIndex = 5
+    frame.Parent = parent
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 16)
+    c.Parent = frame
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(0, 100, 0, 20)
+    label.Position = UDim2.new(0, 10, 0.5, -10)
+    label.BackgroundTransparency = 1
+    label.Text = nameText
+    label.TextColor3 = textBlue
+    label.Font = customFont
+    label.TextSize = 14
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.ZIndex = 6
+    label.Parent = frame
+    local box = Instance.new("TextBox")
+    box.Size = UDim2.new(1, -120, 0, 28)
+    box.Position = UDim2.new(0, 110, 0.5, -14)
+    box.BackgroundColor3 = cardBase
+    box.BorderSizePixel = 1
+    box.BorderColor3 = lightBlue
+    box.Text = default or ""
+    box.PlaceholderText = "username"
+    box.TextColor3 = textBlue
+    box.Font = customFont
+    box.TextSize = 14
+    box.ClearTextOnFocus = false
+    box.ZIndex = 6
+    box.Parent = frame
+    local bc = Instance.new("UICorner")
+    bc.CornerRadius = UDim.new(0, 10)
+    bc.Parent = box
+    box.FocusLost:Connect(function() callback(box.Text) end)
+    return box
+end
+
+local function createTabPanel(name, title, subtitle)
+    local panel = Instance.new("Frame")
+    panel.Name = name
+    panel.Size = UDim2.new(1, 0, 1, 0)
+    panel.Position = UDim2.new(0, 0, 0, 0)
+    panel.BackgroundColor3 = white
+    panel.BorderSizePixel = 2
+    panel.BorderColor3 = lightPink
+    panel.Visible = false
+    panel.BackgroundTransparency = 1
+    panel.ZIndex = 3
+    panel.Parent = mainContent
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 20)
+    corner.Parent = panel
+    local panelHeader = Instance.new("Frame")
+    panelHeader.Size = UDim2.new(1, -16, 0, 34)
+    panelHeader.Position = UDim2.new(0, 8, 0, 8)
+    panelHeader.BackgroundColor3 = deepBlue
+    panelHeader.BorderSizePixel = 0
+    panelHeader.ZIndex = 4
+    panelHeader.Parent = panel
+    local headerCorner = Instance.new("UICorner")
+    headerCorner.CornerRadius = UDim.new(0, 10)
+    headerCorner.Parent = panelHeader
+    local titleLabel = Instance.new("TextLabel")
+    titleLabel.Size = UDim2.new(1, 0, 0.55, 0)
+    titleLabel.Position = UDim2.new(0, 0, 0, 2)
+    titleLabel.BackgroundTransparency = 1
+    titleLabel.Text = title
+    titleLabel.TextColor3 = lightPink
+    titleLabel.Font = customFont
+    titleLabel.TextSize = 16
+    titleLabel.ZIndex = 5
+    titleLabel.Parent = panelHeader
+    applyTextGlow(titleLabel, lightPink)
+    local subtitleLabel = Instance.new("TextLabel")
+    subtitleLabel.Size = UDim2.new(1, 0, 0.45, 0)
+    subtitleLabel.Position = UDim2.new(0, 0, 0.5, -2)
+    subtitleLabel.BackgroundTransparency = 1
+    subtitleLabel.Text = subtitle
+    subtitleLabel.TextColor3 = lightPink
+    subtitleLabel.Font = customFont
+    subtitleLabel.TextSize = 11
+    subtitleLabel.ZIndex = 5
+    subtitleLabel.Parent = panelHeader
+    applyTextGlow(subtitleLabel, lightPink)
+    local scrollFrame = Instance.new("ScrollingFrame")
+    scrollFrame.Name = "ScrollArea"
+    scrollFrame.Size = UDim2.new(1, -16, 1, -54)
+    scrollFrame.Position = UDim2.new(0, 8, 0, 46)
+    scrollFrame.BackgroundTransparency = 1
+    scrollFrame.BorderSizePixel = 0
+    scrollFrame.ScrollBarThickness = 4
+    scrollFrame.ScrollBarImageColor3 = deepBlue
+    scrollFrame.CanvasSize = UDim2.new(0, 0, 0, 1200)
+    scrollFrame.ZIndex = 4
+    scrollFrame.Parent = panel
+    createdPanels[name] = panel
+    return panel, scrollFrame
+end
+
+local panelHomepage = Instance.new("Frame")
+panelHomepage.Name = "PanelHomepage"
+panelHomepage.Size = UDim2.new(1, 0, 1, 0)
+panelHomepage.Position = UDim2.new(0, 0, 0, 0)
+panelHomepage.BackgroundColor3 = white
+panelHomepage.BorderSizePixel = 2
+panelHomepage.BorderColor3 = lightPink
+panelHomepage.Visible = true
+panelHomepage.BackgroundTransparency = 1
+panelHomepage.ZIndex = 3
+panelHomepage.Parent = mainContent
+
+TweenService:Create(panelHomepage, TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {BackgroundTransparency = 0}):Play()
+
+local homepageCorner = Instance.new("UICorner")
+homepageCorner.CornerRadius = UDim.new(0, 20)
+homepageCorner.Parent = panelHomepage
+
+local welcomeText = Instance.new("TextLabel")
+welcomeText.Name = "WelcomeText"
+welcomeText.Size = UDim2.new(0, 320, 0, 60)
+welcomeText.Position = UDim2.new(0.5, -160, 0.15, -30)
+welcomeText.BackgroundTransparency = 1
+welcomeText.Text = "welcome to bear"
+welcomeText.TextColor3 = textBlue
+welcomeText.Font = customFont
+welcomeText.TextSize = 24
+welcomeText.TextWrapped = true
+welcomeText.ZIndex = 6
+welcomeText.Parent = panelHomepage
+applyTextGlow(welcomeText, lightPink)
+
+local homepageCharacter = NYM.pic(panelHomepage, "swan", 130, 130, UDim2.new(0.5, 0, 0.55, 0), 0, 4, 0.5, 0.5)
+homepageCharacter.Name = "HomepageCharacter"
+
+createdPanels["PanelHomepage"] = panelHomepage
+
+do
+    NYM.pic(panelHomepage, "bear", 56, 72, UDim2.new(0, 12, 1, -10), 0, 4, 0, 1)
+    NYM.pic(panelHomepage, "bunny", 48, 72, UDim2.new(1, -12, 1, -10), 0, 4, 1, 1)
+end
+
+local panelCamlock, scrollCamlock = createTabPanel("PanelCamlock", "camlock", "settings & info")
+local panelSilentAim, scrollSilentAim = createTabPanel("PanelSilentAim", "silent aim", "targeting assistance")
+local panelVisual, scrollVisual = createTabPanel("PanelVisual", "visual", "esp & render")
+local panelChar, scrollChar = createTabPanel("PanelChar", "char", "avatar tools")
+local panelHC, scrollHC = createTabPanel("PanelHC", "hood customs", "silent lock")
+local panelFlame, scrollFlame = createTabPanel("PanelFlame", "flamelock", "mouse lock")
+local panelDev, scrollDev = createTabPanel("PanelDev", "developers", "who made this")
+do
+    local function lbl(text, y, size, col)
+        local t = Instance.new("TextLabel")
+        t.Size = UDim2.new(1, -10, 0, size + 8)
+        t.Position = UDim2.new(0, 5, 0, y)
+        t.BackgroundTransparency = 1
+        t.Text = text
+        t.TextColor3 = col
+        t.Font = customFont
+        t.TextSize = size
+        t.ZIndex = 5
+        t.Parent = scrollDev
+        return t
+    end
+    lbl("developer", 14, 15, deepBlue)
+    lbl("chrissy", 40, 34, textBlue)
+    lbl("tiktok", 98, 15, deepBlue)
+    lbl("@dearchrissy", 124, 26, textBlue)
+    createButton(scrollDev, "copy tiktok", 176, function()
+        if setclipboard then setclipboard("@dearchrissy") end
+        pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", {Title = "bear", Text = "copied @dearchrissy", Duration = 3}) end)
+    end)
+end
+scrollHC.CanvasSize = UDim2.new(0, 0, 0, 900)
+scrollFlame.CanvasSize = UDim2.new(0, 0, 0, 520)
+scrollVisual.CanvasSize = UDim2.new(0, 0, 0, 640)
+scrollChar.CanvasSize = UDim2.new(0, 0, 0, 470)
+
+createPillToggle(scrollSilentAim, "Silent Aim", 6, _G.SilentAimEnabled, function(v) _G.SilentAimEnabled = v end)
+createPillToggle(scrollSilentAim, "Show FOV", 48, _G.ShowFOV, function(v) _G.ShowFOV = v end)
+createPillToggle(scrollSilentAim, "Revolver Bypass", 90, _G.RevolverBypass, function(v) _G.RevolverBypass = v end)
+createPillToggle(scrollSilentAim, "Wall Check", 132, _G.WallCheck, function(v) _G.WallCheck = v end)
+createPillToggle(scrollSilentAim, "Knock Check", 174, _G.KnockCheck, function(v) _G.KnockCheck = v end)
+createSliderDial(scrollSilentAim, "FOV Radius", 216, 10, 1000, _G.FOV_RADIUS, function(v) _G.FOV_RADIUS = v end)
+createSliderDial(scrollSilentAim, "Bullet Spread", 266, 0, 100, _G.BulletSpreadAmount, function(v) _G.BulletSpreadAmount = v end)
+createDropdown(scrollSilentAim, "Hit Part", 316, AllHitPartOptions, aimPart, function(v) aimPart = v end)
+
+createPillToggle(scrollCamlock, "Camlock", 6, _G.CamlockEnabled, function(v) _G.CamlockEnabled = v if not v then DisableCamlock() end end)
+createPillToggle(scrollCamlock, "Auto Toggle", 48, _G.CamlockAutoToggle, function(v) _G.CamlockAutoToggle = v end)
+createPillToggle(scrollCamlock, "Use RMB", 90, _G.CamlockUseRMB, function(v) _G.CamlockUseRMB = v end)
+createKeybind(scrollCamlock, "Toggle Key", 132, _G.CamlockToggleKey, function(k) _G.CamlockToggleKey = k end)
+createDropdown(scrollCamlock, "Mode", 174, {"Hold", "Toggle"}, _G.CamlockMode, function(v) _G.CamlockMode = v DisableCamlock() end)
+createDropdown(scrollCamlock, "Hit Part", 216, AllHitPartOptions, _G.CamlockHitPart, function(v) _G.CamlockHitPart = v end)
+createDropdown(scrollCamlock, "CP Mode", 258, {"Default", "Basic"}, _G.CamlockClosestPointMode, function(v) _G.CamlockClosestPointMode = v end)
+createSliderDial(scrollCamlock, "CP Scale", 300, 0, 1, _G.CamlockClosestPointScale, function(v) _G.CamlockClosestPointScale = v end, true)
+createSliderDial(scrollCamlock, "FOV Radius", 350, 0, 1000, _G.CamlockFOVRadius, function(v) _G.CamlockFOVRadius = v end)
+createSliderDial(scrollCamlock, "Max Distance", 400, 0, 100000, _G.CamlockMaxDistance, function(v) _G.CamlockMaxDistance = v end)
+createDropdown(scrollCamlock, "Easing Style", 450, {"Linear", "Quad", "Sine", "Back", "Elastic", "Bounce"}, _G.CamlockEasingStyle, function(v) _G.CamlockEasingStyle = v end)
+createDropdown(scrollCamlock, "Easing Dir", 492, {"In", "Out", "InOut"}, _G.CamlockEasingDirection, function(v) _G.CamlockEasingDirection = v end)
+createSliderDial(scrollCamlock, "Smoothness", 534, 0, 1, _G.CamlockSmoothness, function(v) _G.CamlockSmoothness = v end, true)
+createPillToggle(scrollCamlock, "Pull Strength", 584, _G.CamlockPullStrengthEnabled, function(v) _G.CamlockPullStrengthEnabled = v end)
+createSliderDial(scrollCamlock, "Pull Base", 626, 0.001, 0.2, _G.CamlockPullStrengthBaseValue, function(v) _G.CamlockPullStrengthBaseValue = v end, true)
+createSliderDial(scrollCamlock, "Pull Move", 676, 0.001, 0.2, _G.CamlockPullStrengthMoveValue, function(v) _G.CamlockPullStrengthMoveValue = v end, true)
+createPillToggle(scrollCamlock, "Prediction", 726, _G.CamlockPredictionEnabled, function(v) _G.CamlockPredictionEnabled = v end)
+createSliderDial(scrollCamlock, "Pred X", 768, 0.001, 0.1, _G.CamlockPredictionX, function(v) _G.CamlockPredictionX = v end, true)
+createSliderDial(scrollCamlock, "Pred Y", 818, 0.001, 0.1, _G.CamlockPredictionY, function(v) _G.CamlockPredictionY = v end, true)
+createSliderDial(scrollCamlock, "Pred Z", 868, 0.001, 0.1, _G.CamlockPredictionZ, function(v) _G.CamlockPredictionZ = v end, true)
+createPillToggle(scrollCamlock, "FF Check", 918, _G.CamlockConditionsForceField, function(v) _G.CamlockConditionsForceField = v end)
+createPillToggle(scrollCamlock, "Vis Check", 960, _G.CamlockConditionsVisible, function(v) _G.CamlockConditionsVisible = v end)
+createPillToggle(scrollCamlock, "Carried Check", 1002, _G.CamlockConditionsCarried, function(v) _G.CamlockConditionsCarried = v end)
+createPillToggle(scrollCamlock, "Knocked Check", 1044, _G.CamlockConditionsKnocked, function(v) _G.CamlockConditionsKnocked = v end)
+createPillToggle(scrollCamlock, "Self KO Check", 1086, _G.CamlockConditionsSelfKnocked, function(v) _G.CamlockConditionsSelfKnocked = v end)
+
+
+do
+    local headlessActive = false
+    local korbloxActive = false
+    local scaleValue = 1
+    local widthValue = 4
+    local function widthFactor(v)
+        if v <= 4 then return 0.35 + (v - 1) * (0.65 / 3) end
+        return 8 ^ ((v - 4) / 6)
+    end
+    local originalLegs = {}
+    local avatarEnabled = false
+    local targetUserId = nil
+    local usernameInput = ""
+
+    local function notify(text)
+        pcall(function()
+            game:GetService("StarterGui"):SetCore("SendNotification", {Title = "bear", Text = tostring(text), Duration = 3})
+        end)
+    end
+
+    local function applyHeadless(character)
+        if not character then return end
+        local head = character:FindFirstChild("Head")
+        if not head then return end
+        head.Transparency = headlessActive and 1 or 0
+        local face = head:FindFirstChildWhichIsA("Decal")
+        if face then face.Transparency = headlessActive and 1 or 0 end
+    end
+
+    local function captureLegs(character)
+        if not character or next(originalLegs) then return end
+        for _, name in ipairs({"RightLowerLeg", "RightUpperLeg", "RightFoot"}) do
+            local part = character:FindFirstChild(name)
+            if part and part:IsA("MeshPart") then
+                originalLegs[name] = {MeshId = part.MeshId, TextureID = part.TextureID, Transparency = part.Transparency}
+            end
+        end
+    end
+
+    local function applyKorblox(character)
+        if not character then return end
+        captureLegs(character)
+        local lower = character:FindFirstChild("RightLowerLeg")
+        local upper = character:FindFirstChild("RightUpperLeg")
+        local foot = character:FindFirstChild("RightFoot")
+        if not (lower and upper and foot) then return end
+        if korbloxActive then
+            lower.MeshId = "rbxassetid://902942093"
+            lower.Transparency = 1
+            upper.MeshId = "rbxassetid://902942096"
+            upper.TextureID = "rbxassetid://902843398"
+            foot.MeshId = "rbxassetid://902942089"
+            foot.Transparency = 1
+        else
+            for name, saved in pairs(originalLegs) do
+                local part = character:FindFirstChild(name)
+                if part and part:IsA("MeshPart") then
+                    part.MeshId = saved.MeshId
+                    part.TextureID = saved.TextureID
+                    part.Transparency = saved.Transparency
+                end
+            end
+        end
+    end
+
+    local scaleCache = setmetatable({}, {__mode = "k"})
+
+    local function applyScale(character)
+        local hum = character and character:FindFirstChildOfClass("Humanoid")
+        if not hum then return end
+        local c = scaleCache[character]
+        if not c then
+            c = {parts = {}, joints = {}, atts = {}, meshes = {}, hip = hum.HipHeight}
+            for _, d in ipairs(character:GetDescendants()) do
+                if d:IsA("BasePart") then
+                    c.parts[d] = d.Size
+                elseif d:IsA("Motor6D") or d:IsA("Weld") then
+                    c.joints[d] = {d.C0, d.C1}
+                elseif d:IsA("Attachment") then
+                    c.atts[d] = d.CFrame
+                elseif d:IsA("SpecialMesh") then
+                    c.meshes[d] = d.Scale
+                end
+            end
+            scaleCache[character] = c
+        end
+        local sx = scaleValue * widthFactor(widthValue)
+        local sy = scaleValue
+        local function sc(cf)
+            local p = cf.Position
+            return CFrame.new(p.X * sx, p.Y * sy, p.Z * sx) * (cf - p)
+        end
+        for p, sz in pairs(c.parts) do
+            if p.Parent then pcall(function() p.Size = Vector3.new(sz.X * sx, sz.Y * sy, sz.Z * sx) end) end
+        end
+        for j, v in pairs(c.joints) do
+            if j.Parent then pcall(function() j.C0 = sc(v[1]) j.C1 = sc(v[2]) end) end
+        end
+        for a, cf in pairs(c.atts) do
+            if a.Parent then pcall(function() a.CFrame = sc(cf) end) end
+        end
+        for m, v in pairs(c.meshes) do
+            if m.Parent then pcall(function() m.Scale = Vector3.new(v.X * sx, v.Y * sy, v.Z * sx) end) end
+        end
+        pcall(function() hum.HipHeight = c.hip * sy end)
+        pcall(function()
+            if sx > 1 then Player.CameraMaxZoomDistance = math.max(Player.CameraMaxZoomDistance, 40 * sx) end
+        end)
+    end
+
+    local function applyState(character)
+        applyHeadless(character)
+        applyKorblox(character)
+        applyScale(character)
+    end
+
+    local function applyAnimations(character, dummyModel)
+        local animate = character:FindFirstChild("Animate")
+        local dummyAnimate = dummyModel:FindFirstChild("Animate")
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+        if not animate or not dummyAnimate or not humanoid then return end
+        local animator = humanoid:FindFirstChildOfClass("Animator")
+        if animator then
+            for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+                pcall(function() track:Stop(0) end)
+            end
+        end
+        for _, dummyChild in ipairs(dummyAnimate:GetChildren()) do
+            local targetChild = animate:FindFirstChild(dummyChild.Name)
+            if targetChild then
+                for _, animation in ipairs(dummyChild:GetChildren()) do
+                    if animation:IsA("Animation") then
+                        local targetAnimation = targetChild:FindFirstChild(animation.Name)
+                        if targetAnimation and targetAnimation:IsA("Animation") then
+                            targetAnimation.AnimationId = animation.AnimationId
+                        else
+                            animation:Clone().Parent = targetChild
+                        end
+                    end
+                end
+            end
+        end
+        animate.Disabled = true
+        task.wait(0.05)
+        animate.Disabled = false
+    end
+
+    local function applyOutfit(character)
+        if not character or not avatarEnabled or not targetUserId then return false end
+        local humanoid = character:FindFirstChildOfClass("Humanoid") or character:WaitForChild("Humanoid", 5)
+        if not humanoid then return false end
+        do
+            local sv, sw = scaleValue, widthValue
+            scaleValue, widthValue = 1, 4
+            applyScale(character)
+            scaleCache[character] = nil
+            scaleValue, widthValue = sv, sw
+        end
+        local success, dummyModel = pcall(function()
+            return Players:CreateHumanoidModelFromUserId(targetUserId)
+        end)
+        if not success or not dummyModel then return false end
+
+        for _, child in ipairs(character:GetChildren()) do
+            if child:IsA("Accessory") or child:IsA("Shirt") or child:IsA("Pants")
+                or child:IsA("ShirtGraphic") or child:IsA("BodyColors") or child:IsA("CharacterMesh") then
+                child:Destroy()
+            end
+        end
+        pcall(function()
+            local dummyHumanoid = dummyModel:FindFirstChildOfClass("Humanoid")
+            local description = dummyHumanoid and dummyHumanoid:GetAppliedDescription()
+            if description then humanoid:ApplyDescription(description) end
+        end)
+        local targetColors = dummyModel:FindFirstChildOfClass("BodyColors")
+        if targetColors then
+            local oldColors = character:FindFirstChildOfClass("BodyColors")
+            if oldColors then oldColors:Destroy() end
+            targetColors:Clone().Parent = character
+        end
+        for _, item in ipairs(dummyModel:GetChildren()) do
+            if item:IsA("Shirt") or item:IsA("Pants") or item:IsA("ShirtGraphic") or item:IsA("CharacterMesh") then
+                item:Clone().Parent = character
+            end
+        end
+        for _, dummyPart in ipairs(dummyModel:GetChildren()) do
+            if dummyPart:IsA("MeshPart") and dummyPart.Name ~= "Head" then
+                local targetPart = character:FindFirstChild(dummyPart.Name)
+                if targetPart and targetPart:IsA("MeshPart") then
+                    pcall(function()
+                        targetPart.MeshId = dummyPart.MeshId
+                        targetPart.TextureID = dummyPart.TextureID
+                        targetPart.Color = dummyPart.Color
+                    end)
+                end
+            end
+        end
+        local targetHead = dummyModel:FindFirstChild("Head")
+        local head = character:FindFirstChild("Head")
+        if targetHead and head then
+            for _, child in ipairs(head:GetChildren()) do
+                if child:IsA("SpecialMesh") or child:IsA("CharacterMesh") or child:IsA("Decal")
+                    or child:IsA("Texture") or child:IsA("SurfaceAppearance") or child:IsA("WrapTarget") then
+                    child:Destroy()
+                end
+            end
+            pcall(function() head.Color = targetHead.Color end)
+            local meshApplied = false
+            if targetHead:IsA("MeshPart") and head:IsA("MeshPart") then
+                meshApplied = pcall(function()
+                    head.MeshId = targetHead.MeshId
+                    head.TextureID = targetHead.TextureID
+                end)
+            end
+            for _, child in ipairs(targetHead:GetChildren()) do
+                if child:IsA("SpecialMesh") or child:IsA("Decal") or child:IsA("SurfaceAppearance") then
+                    child:Clone().Parent = head
+                end
+            end
+            if targetHead:IsA("MeshPart") and not meshApplied then
+                head.Transparency = 1
+                local fakeHead = targetHead:Clone()
+                fakeHead.Name = "FakeHead"
+                fakeHead.CanCollide = false
+                fakeHead.Massless = true
+                fakeHead.CFrame = head.CFrame
+                fakeHead.Parent = character
+                local weld = Instance.new("WeldConstraint")
+                weld.Part0 = head
+                weld.Part1 = fakeHead
+                weld.Parent = fakeHead
+            end
+        end
+        for _, item in ipairs(dummyModel:GetChildren()) do
+            if item:IsA("Accessory") then
+                local accessory = item:Clone()
+                local handle = accessory:FindFirstChild("Handle")
+                if handle then
+                    handle.CanCollide = false
+                    handle.Massless = true
+                    accessory.Parent = character
+                    local handleAttachment = handle:FindFirstChildOfClass("Attachment")
+                    local targetAttachment = handleAttachment and character:FindFirstChild(handleAttachment.Name, true)
+                    if targetAttachment and targetAttachment.Parent:IsA("BasePart") then
+                        handle.CFrame = targetAttachment.Parent.CFrame * targetAttachment.CFrame * handleAttachment.CFrame:Inverse()
+                        local weld = Instance.new("Weld")
+                        weld.Name = "AccessoryWeld"
+                        weld.Part0 = handle
+                        weld.Part1 = targetAttachment.Parent
+                        weld.C0 = handleAttachment.CFrame
+                        weld.C1 = targetAttachment.CFrame
+                        weld.Parent = handle
+                    else
+                        local fallbackHead = character:FindFirstChild("Head")
+                        if fallbackHead then
+                            handle.CFrame = fallbackHead.CFrame
+                            local weld = Instance.new("WeldConstraint")
+                            weld.Part0 = handle
+                            weld.Part1 = fallbackHead
+                            weld.Parent = handle
+                        end
+                    end
+                else
+                    accessory:Destroy()
+                end
+            end
+        end
+        applyAnimations(character, dummyModel)
+        dummyModel:Destroy()
+        task.wait(0.1)
+        applyState(character)
+        return true
+    end
+
+    local function loadUsername(username)
+        username = tostring(username or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if username == "" then return false, "enter a username" end
+        username = username:gsub("^@", "")
+        local ok, userId = pcall(function()
+            return tonumber(username) or Players:GetUserIdFromNameAsync(username)
+        end)
+        if not ok or not userId then return false, "user not found" end
+        targetUserId = userId
+        avatarEnabled = true
+        local character = Player.Character
+        if not character then return false, "character unavailable" end
+        local applied = applyOutfit(character)
+        return applied, applied and ("applied " .. username) or "avatar could not be applied"
+    end
+
+    Player.CharacterAdded:Connect(function(c)
+        task.spawn(function()
+            task.wait(1)
+            if NYM.dead then return end
+            if avatarEnabled and targetUserId then
+                applyOutfit(c)
+            else
+                applyState(c)
+            end
+        end)
+    end)
+
+    -- char panel
+    createPillToggle(scrollChar, "Enable Avatar", 6, avatarEnabled, function(v) avatarEnabled = v end)
+    local nameBox = createTextBox(scrollChar, "Username", 48, usernameInput, function(v) usernameInput = v end)
+    createButton(scrollChar, "Apply Username Avatar", 90, function()
+        usernameInput = nameBox.Text
+        local _, msg = loadUsername(nameBox.Text)
+        notify(msg)
+    end)
+    createPillToggle(scrollChar, "Headless Mode", 132, headlessActive, function(v)
+        headlessActive = v
+        applyHeadless(Player.Character)
+    end)
+    createPillToggle(scrollChar, "Korblox Leg", 174, korbloxActive, function(v)
+        korbloxActive = v
+        applyKorblox(Player.Character)
+    end)
+    createSliderDial(scrollChar, "Body Scale", 216, 0.5, 1.5, scaleValue, function(v)
+        scaleValue = v
+        applyState(Player.Character)
+    end, true)
+    createSliderDial(scrollChar, "Body Width (1 thin - 10 huge)", 270, 1, 10, widthValue, function(v)
+        widthValue = v
+        applyState(Player.Character)
+    end)
+    createButton(scrollChar, "Reapply Character", 324, function()
+        if not applyOutfit(Player.Character) then applyState(Player.Character) end
+    end)
+    createButton(scrollChar, "Restore Visuals", 366, function()
+        headlessActive = false
+        korbloxActive = false
+        scaleValue = 1
+        widthValue = 4
+        applyState(Player.Character)
+    end)
+    createButton(scrollChar, "Reset Character", 408, function()
+        local hum = Player.Character and Player.Character:FindFirstChildOfClass("Humanoid")
+        if hum then hum.Health = 0 end
+    end)
+
+    NYM.hooks[#NYM.hooks + 1] = function()
+        headlessActive = false
+        korbloxActive = false
+        scaleValue = 1
+        widthValue = 4
+        avatarEnabled = false
+        pcall(applyState, Player.Character)
+    end
+
+    -- visual panel (esp)
+    local E = {Enabled = false, Boxes = false, Names = false, Display = false, Distance = false, Health = false, Tracer = false, Skeleton = false, Color = Color3.fromRGB(255, 255, 255)}
+    local colorOptions = {
+        White = Color3.fromRGB(255, 255, 255), ["Baby Blue"] = Color3.fromRGB(150, 205, 255),
+        Pink = Color3.fromRGB(255, 160, 200), Red = Color3.fromRGB(255, 70, 70),
+        Green = Color3.fromRGB(90, 255, 120), Yellow = Color3.fromRGB(255, 235, 90),
+        Purple = Color3.fromRGB(190, 130, 255), Orange = Color3.fromRGB(255, 160, 70)
+    }
+    createPillToggle(scrollVisual, "ESP", 6, E.Enabled, function(v) E.Enabled = v end)
+    createPillToggle(scrollVisual, "Box", 48, E.Boxes, function(v) E.Boxes = v end)
+    createPillToggle(scrollVisual, "Username", 90, E.Names, function(v) E.Names = v end)
+    createPillToggle(scrollVisual, "Display Name", 132, E.Display, function(v) E.Display = v end)
+    createPillToggle(scrollVisual, "Distance", 174, E.Distance, function(v) E.Distance = v end)
+    createPillToggle(scrollVisual, "Health", 216, E.Health, function(v) E.Health = v end)
+    createPillToggle(scrollVisual, "Snapline", 258, E.Tracer, function(v) E.Tracer = v end)
+    createPillToggle(scrollVisual, "Skeleton", 300, E.Skeleton, function(v) E.Skeleton = v end)
+    createPillToggle(scrollVisual, "No Blur", 384, true, function(v) if _G.BearSetNoBlur then _G.BearSetNoBlur(v) end end)
+    createDropdown(scrollVisual, "Color", 342, {"White", "Baby Blue", "Pink", "Red", "Green", "Yellow", "Purple", "Orange"}, "White", function(v)
+        E.Color = colorOptions[v] or E.Color
+    end)
+
+    local bones = {
+        {"Head", "UpperTorso"}, {"UpperTorso", "LowerTorso"},
+        {"UpperTorso", "LeftUpperArm"}, {"LeftUpperArm", "LeftLowerArm"},
+        {"UpperTorso", "RightUpperArm"}, {"RightUpperArm", "RightLowerArm"},
+        {"LowerTorso", "LeftUpperLeg"}, {"LeftUpperLeg", "LeftLowerLeg"},
+        {"LowerTorso", "RightUpperLeg"}, {"RightUpperLeg", "RightLowerLeg"}
+    }
+    local objsByPlayer = {}
+    local function txt(size, center, color)
+        local t = Drawing.new("Text")
+        t.Size = size t.Center = center t.Outline = true t.Color = color t.Visible = false
+        return t
+    end
+    local function createESP(plr)
+        if objsByPlayer[plr] then return end
+        local box = Drawing.new("Square")
+        box.Thickness = 1 box.Filled = false box.Color = E.Color box.Visible = false
+        local tracer = Drawing.new("Line")
+        tracer.Thickness = 1 tracer.Color = E.Color tracer.Visible = false
+        objsByPlayer[plr] = {
+            Box = box, Name = txt(13, true, E.Color), DisplayName = txt(13, true, E.Color),
+            Health = txt(13, false, Color3.fromRGB(50, 255, 50)), Distance = txt(12, true, E.Color),
+            Tracer = tracer, Skeleton = {}
+        }
+    end
+    local function hideAll(o)
+        o.Box.Visible = false o.Name.Visible = false o.DisplayName.Visible = false
+        o.Health.Visible = false o.Distance.Visible = false o.Tracer.Visible = false
+        for _, l in pairs(o.Skeleton) do l.Visible = false end
+    end
+    for _, p in ipairs(Players:GetPlayers()) do if p ~= Player then createESP(p) end end
+    Players.PlayerAdded:Connect(function(p) if p ~= Player then createESP(p) end end)
+    Players.PlayerRemoving:Connect(function(p)
+        local o = objsByPlayer[p]
+        if o then
+            pcall(function()
+                o.Box:Remove() o.Name:Remove() o.DisplayName:Remove() o.Health:Remove() o.Distance:Remove() o.Tracer:Remove()
+                for _, v in pairs(o.Skeleton) do v:Remove() end
+            end)
+            objsByPlayer[p] = nil
+        end
+    end)
+
+    NYM.hooks[#NYM.hooks + 1] = function()
+        E.Enabled = false
+        for _, o in pairs(objsByPlayer) do
+            pcall(function()
+                o.Box:Remove() o.Name:Remove() o.DisplayName:Remove() o.Health:Remove() o.Distance:Remove() o.Tracer:Remove()
+                for _, v in pairs(o.Skeleton) do v:Remove() end
+            end)
+        end
+        objsByPlayer = {}
+    end
+
+    local wasOn = false
+    RunService.RenderStepped:Connect(function()
+        local anyOn = E.Enabled and (E.Boxes or E.Names or E.Display or E.Health or E.Distance or E.Tracer or E.Skeleton)
+        if not anyOn then
+            if wasOn then
+                for _, o in pairs(objsByPlayer) do hideAll(o) end
+                wasOn = false
+            end
+            return
+        end
+        wasOn = true
+        local camera = workspace.CurrentCamera
+        if not camera then return end
+        local myChar = Player.Character
+        local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+        for plr, o in pairs(objsByPlayer) do
+            local char = plr.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local white = _G.Whitelist and _G.Whitelist[plr.UserId]
+            local shown = false
+            if hrp and hum and hum.Health > 0 and not white then
+                local rootPos, onScreen = camera:WorldToViewportPoint(hrp.Position)
+                if onScreen then
+                    shown = true
+                    local head = char:FindFirstChild("Head") or hrp
+                    local headPos = camera:WorldToViewportPoint(head.Position + Vector3.new(0, 0.5, 0))
+                    local legPos = camera:WorldToViewportPoint(hrp.Position - Vector3.new(0, 3, 0))
+                    local h = math.abs(headPos.Y - legPos.Y)
+                    local tl = Vector2.new(rootPos.X - h / 4, rootPos.Y - h / 2)
+                    if E.Boxes then
+                        o.Box.Size = Vector2.new(h / 2, h) o.Box.Position = tl o.Box.Color = E.Color o.Box.Visible = true
+                    else o.Box.Visible = false end
+                    local y = tl.Y - 16
+                    if E.Names and E.Display then
+                        o.DisplayName.Position = Vector2.new(rootPos.X, tl.Y - 30) o.DisplayName.Text = plr.DisplayName
+                        o.DisplayName.Color = E.Color o.DisplayName.Visible = true
+                    elseif E.Display then
+                        o.DisplayName.Position = Vector2.new(rootPos.X, y) o.DisplayName.Text = plr.DisplayName
+                        o.DisplayName.Color = E.Color o.DisplayName.Visible = true
+                    else o.DisplayName.Visible = false end
+                    if E.Names then
+                        o.Name.Position = Vector2.new(rootPos.X, y) o.Name.Text = plr.Name
+                        o.Name.Color = E.Color o.Name.Visible = true
+                    else o.Name.Visible = false end
+                    if E.Health then
+                        local pct = hum.Health / math.max(hum.MaxHealth, 1)
+                        o.Health.Position = Vector2.new(tl.X - 24, tl.Y)
+                        o.Health.Text = tostring(math.floor(pct * 100)) .. "%"
+                        o.Health.Color = pct > 0.5 and Color3.fromRGB(50, 255, 50) or (pct > 0.25 and Color3.fromRGB(255, 255, 0) or Color3.fromRGB(255, 50, 50))
+                        o.Health.Visible = true
+                    else o.Health.Visible = false end
+                    if E.Distance then
+                        local d = myRoot and math.floor((myRoot.Position - hrp.Position).Magnitude) or 0
+                        o.Distance.Position = Vector2.new(rootPos.X, tl.Y + h + 4)
+                        o.Distance.Text = tostring(d) .. "m" o.Distance.Color = E.Color o.Distance.Visible = true
+                    else o.Distance.Visible = false end
+                    if E.Tracer then
+                        o.Tracer.From = Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y)
+                        o.Tracer.To = Vector2.new(rootPos.X, rootPos.Y) o.Tracer.Color = E.Color o.Tracer.Visible = true
+                    else o.Tracer.Visible = false end
+                    if E.Skeleton then
+                        for _, conn in ipairs(bones) do
+                            local key = conn[1] .. conn[2]
+                            local a, b = char:FindFirstChild(conn[1]), char:FindFirstChild(conn[2])
+                            local line = o.Skeleton[key]
+                            if a and b then
+                                local p1, on1 = camera:WorldToViewportPoint(a.Position)
+                                local p2, on2 = camera:WorldToViewportPoint(b.Position)
+                                if on1 and on2 then
+                                    if not line then
+                                        line = Drawing.new("Line")
+                                        line.Thickness = 1.5
+                                        line.Transparency = 0.6
+                                        o.Skeleton[key] = line
+                                    end
+                                    line.From = Vector2.new(p1.X, p1.Y) line.To = Vector2.new(p2.X, p2.Y) line.Color = E.Color line.Visible = true
+                                elseif line then line.Visible = false end
+                            elseif line then line.Visible = false end
+                        end
+                    else
+                        for _, l in pairs(o.Skeleton) do l.Visible = false end
+                    end
+                end
+            end
+            if not shown then hideAll(o) end
+        end
+    end)
+end
+
+do
+    _G.HCSilentAimEnabled = false
+    _G.HCRevolverBypass = false
+    _G.HCWallCheck = false
+    _G.HCKnockCheck = false
+    _G.HCPrediction = false
+    _G.HCPredictionAmount = 0.12
+    _G.HCFOVRadius = 150
+    _G.HCShowFOV = false
+    _G.HCHitPart = "Head"
+
+    _G.FlamelockEnabled = false
+    _G.FlameMode = "Hold"
+    _G.FlameKeyName = "Z"
+    _G.FlameRightClick = false
+    _G.FlameSmoothness = 0.3
+    _G.FlamePrediction = 0
+    _G.FlameLeftOffset = 0
+    _G.FlameUpOffset = 0
+    _G.FlameHitPart = "HumanoidRootPart"
+    _G.FlameActive = false
+
+    local function notify(text)
+        pcall(function()
+            game:GetService("StarterGui"):SetCore("SendNotification", {Title = "bear", Text = tostring(text), Duration = 3})
+        end)
+    end
+
+    -- hood customs lock
+    local oldIndexHC = nil
+    local hcPart = nil
+
+    local function holdingRevolver()
+        if not _G.HCRevolverBypass then return false end
+        local char = Player.Character
+        local tool = char and char:FindFirstChildOfClass("Tool")
+        if tool then
+            local n = string.lower(tool.Name)
+            if string.find(n, "revolver") or string.find(n, "rev") then return true end
+        end
+        return false
+    end
+
+    local function wallBetween(pos)
+        if not _G.HCWallCheck then return false end
+        local camera = workspace.CurrentCamera
+        local ro = camera.CFrame.Position
+        local params = RaycastParams.new()
+        params.FilterDescendantsInstances = {Player.Character}
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        local hit = workspace:Raycast(ro, pos - ro, params)
+        if not hit then return false end
+        for _, p in pairs(Players:GetPlayers()) do
+            if p.Character and hit.Instance:IsDescendantOf(p.Character) then return false end
+        end
+        return true
+    end
+
+    local hcParts = {
+        "Head", "UpperTorso", "HumanoidRootPart", "LowerTorso",
+        "LeftUpperArm", "RightUpperArm", "LeftLowerArm", "RightLowerArm",
+        "LeftHand", "RightHand", "LeftUpperLeg", "RightUpperLeg",
+        "LeftLowerLeg", "RightLowerLeg", "LeftFoot", "RightFoot"
+    }
+
+    local function hcTargetPart(char)
+        if not char then return nil end
+        local camera = workspace.CurrentCamera
+        if _G.HCHitPart == "Closest Point" then
+            local best, shortest = nil, math.huge
+            local mp = UserInputService:GetMouseLocation()
+            for _, pn in ipairs(hcParts) do
+                local part = char:FindFirstChild(pn)
+                if part then
+                    local sp, on = camera:WorldToViewportPoint(part.Position)
+                    if on then
+                        local d = (Vector2.new(sp.X, sp.Y) - mp).Magnitude
+                        if d < shortest then shortest = d best = part end
+                    end
+                end
+            end
+            return best or char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+        end
+        return char:FindFirstChild(_G.HCHitPart) or char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+    end
+
+    local function hcClosest()
+        if holdingRevolver() then return nil end
+        local camera = workspace.CurrentCamera
+        local best, shortest = nil, _G.HCFOVRadius
+        local mp = UserInputService:GetMouseLocation()
+        for _, p in pairs(Players:GetPlayers()) do
+            if p ~= Player and p.Character then
+                local hum = p.Character:FindFirstChildOfClass("Humanoid")
+                if hum and hum.Health > 0 and not (_G.Whitelist and _G.Whitelist[p.UserId]) then
+                    local skip = false
+                    if _G.HCKnockCheck then
+                        local be = p.Character:FindFirstChild("BodyEffects")
+                        if be and be:FindFirstChild("K.O") and be["K.O"].Value then skip = true end
+                    end
+                    local hrp = p.Character:FindFirstChild("HumanoidRootPart")
+                    if hrp and not skip then
+                        local sp, on = camera:WorldToViewportPoint(hrp.Position)
+                        if on then
+                            local d = (Vector2.new(sp.X, sp.Y) - mp).Magnitude
+                            if d < shortest then
+                                local part = hcTargetPart(p.Character)
+                                if part and not wallBetween(part.Position) then
+                                    shortest = d
+                                    best = part
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return best
+    end
+
+    local hcLoop = nil
+    local function enableHC(enable)
+        if not enable then hcPart = nil return end
+        if not hcLoop then
+            hcLoop = RunService.RenderStepped:Connect(function()
+                hcPart = _G.HCSilentAimEnabled and hcClosest() or nil
+            end)
+        end
+        if oldIndexHC then return end
+        local ok = pcall(function()
+            oldIndexHC = hookmetamethod(game, "__index", function(self, idx)
+                if not checkcaller() and _G.HCSilentAimEnabled and self == mouse and (idx == "Hit" or idx == "Target" or idx == "UnitRay") then
+                    if hcPart and not holdingRevolver() then
+                        local origin = workspace.CurrentCamera.CFrame.Position
+                        local hitPos = hcPart.Position
+                        if _G.HCPrediction and _G.HCPredictionAmount > 0 then
+                            hitPos = hitPos + hcPart.AssemblyLinearVelocity * _G.HCPredictionAmount
+                        end
+                        if idx == "UnitRay" then
+                            return Ray.new(origin, (hitPos - origin).Unit)
+                        elseif idx == "Hit" then
+                            return CFrame.new(hitPos)
+                        else
+                            return hcPart
+                        end
+                    end
+                end
+                return oldIndexHC(self, idx)
+            end)
+        end)
+        if not ok or not oldIndexHC then
+            oldIndexHC = nil
+            notify("hookmetamethod not supported on this executor")
+        end
+    end
+
+    NYM.hooks[#NYM.hooks + 1] = function()
+        _G.HCSilentAimEnabled = false
+        _G.FlamelockEnabled = false
+        _G.FlameActive = false
+        hcPart = nil
+    end
+
+    local hcCircle = Drawing.new("Circle")
+    hcCircle.Thickness = 1
+    hcCircle.NumSides = 60
+    hcCircle.Filled = false
+    hcCircle.Color = Color3.fromRGB(226, 104, 148)
+    hcCircle.Visible = false
+    NYM.hooks[#NYM.hooks + 1] = function() pcall(function() hcCircle:Remove() end) end
+    RunService.RenderStepped:Connect(function()
+        local show = _G.HCShowFOV and _G.HCSilentAimEnabled and (_G.HCFOVRadius or 0) > 0
+        if show then
+            local vp = workspace.CurrentCamera.ViewportSize
+            hcCircle.Radius = _G.HCFOVRadius
+            hcCircle.Position = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+        end
+        hcCircle.Visible = show and true or false
+    end)
+
+    createPillToggle(scrollHC, "HC Silent Aim", 6, _G.HCSilentAimEnabled, function(v)
+        _G.HCSilentAimEnabled = v
+        enableHC(v)
+    end)
+    createPillToggle(scrollHC, "HC Show FOV", 48, _G.HCShowFOV, function(v) _G.HCShowFOV = v end)
+    createPillToggle(scrollHC, "HC Revolver Bypass", 90, _G.HCRevolverBypass, function(v) _G.HCRevolverBypass = v end)
+    createPillToggle(scrollHC, "HC Wall Check", 132, _G.HCWallCheck, function(v) _G.HCWallCheck = v end)
+    createPillToggle(scrollHC, "HC Knock Check", 174, _G.HCKnockCheck, function(v) _G.HCKnockCheck = v end)
+    createSliderDial(scrollHC, "HC FOV Radius", 216, 0, 1000, _G.HCFOVRadius, function(v) _G.HCFOVRadius = v end)
+    createPillToggle(scrollHC, "HC Prediction", 268, _G.HCPrediction, function(v) _G.HCPrediction = v end)
+    createSliderDial(scrollHC, "HC Pred Amount", 310, 0, 0.5, _G.HCPredictionAmount, function(v) _G.HCPredictionAmount = v end, true)
+    createDropdown(scrollHC, "HC Hit Part", 360, AllHitPartOptions, _G.HCHitPart, function(v) _G.HCHitPart = v end)
+
+    -- flamelock
+    local flamePart = nil
+    local function flameTarget()
+        local camera = workspace.CurrentCamera
+        local mp = Vector2.new(mouse.X, mouse.Y)
+        local best, bd = nil, math.huge
+        for _, v in pairs(Players:GetPlayers()) do
+            if v ~= Player and not (_G.Whitelist and _G.Whitelist[v.UserId]) and v.Character then
+                local part = v.Character:FindFirstChild(_G.FlameHitPart) or v.Character:FindFirstChild("HumanoidRootPart")
+                if part then
+                    local sp, on = camera:WorldToScreenPoint(part.Position)
+                    if on then
+                        local d = (Vector2.new(sp.X, sp.Y) - mp).Magnitude
+                        if d < bd then bd = d best = part end
+                    end
+                end
+            end
+        end
+        return best
+    end
+    local function flameStart()
+        _G.FlameActive = true
+        flamePart = flameTarget()
+        if not flamePart then _G.FlameActive = false end
+    end
+    local function flameStop()
+        _G.FlameActive = false
+        flamePart = nil
+    end
+    function NYM.flameTrigger(down)
+        if not _G.FlamelockEnabled then return end
+        if _G.FlameMode == "Hold" then
+            if down then flameStart() else flameStop() end
+        elseif down then
+            if _G.FlameActive then flameStop() else flameStart() end
+        end
+    end
+    local function isFlameInput(input)
+        if _G.FlameRightClick then return input.UserInputType == Enum.UserInputType.MouseButton2 end
+        return input.KeyCode ~= Enum.KeyCode.Unknown and input.KeyCode.Name == _G.FlameKeyName
+    end
+    UserInputService.InputBegan:Connect(function(input, gp)
+        if gp then return end
+        if isFlameInput(input) then NYM.flameTrigger(true) end
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if _G.FlameMode == "Hold" and isFlameInput(input) then NYM.flameTrigger(false) end
+    end)
+    RunService.RenderStepped:Connect(function()
+        if not (_G.FlamelockEnabled and _G.FlameActive) then return end
+        if not flamePart or not flamePart.Parent then
+            flamePart = flameTarget()
+            if not flamePart then _G.FlameActive = false return end
+        end
+        local tp = Players:GetPlayerFromCharacter(flamePart.Parent)
+        if not tp or (_G.Whitelist and _G.Whitelist[tp.UserId]) then flameStop() return end
+        local camera = workspace.CurrentCamera
+        local pred = flamePart.Position + flamePart.Velocity * _G.FlamePrediction
+        local off = pred + camera.CFrame.RightVector * _G.FlameLeftOffset + Vector3.new(0, _G.FlameUpOffset, 0)
+        local sp, on = camera:WorldToViewportPoint(off)
+        if on and mousemoverel then
+            mousemoverel((sp.X - mouse.X) * _G.FlameSmoothness, (sp.Y - mouse.Y) * _G.FlameSmoothness)
+        end
+    end)
+
+    createPillToggle(scrollFlame, "Flamelock", 6, _G.FlamelockEnabled, function(v)
+        _G.FlamelockEnabled = v
+        if not v then flameStop() end
+        if NYM.flameBtn then NYM.flameBtn.Visible = v end
+        if v and not mousemoverel then notify("mousemoverel not supported on this executor") end
+    end)
+    createPillToggle(scrollFlame, "Right Click Lock", 48, _G.FlameRightClick, function(v) _G.FlameRightClick = v end)
+    createKeybind(scrollFlame, "Flame Key", 90, _G.FlameKeyName, function(k) _G.FlameKeyName = k end)
+    createSliderDial(scrollFlame, "Smoothness", 132, 0, 1, _G.FlameSmoothness, function(v) _G.FlameSmoothness = v end, true)
+    createSliderDial(scrollFlame, "Prediction", 182, 0, 0.5, _G.FlamePrediction, function(v) _G.FlamePrediction = v end, true)
+    createSliderDial(scrollFlame, "Left Offset", 232, -5, 5, _G.FlameLeftOffset, function(v) _G.FlameLeftOffset = v end, true)
+    createSliderDial(scrollFlame, "Up Offset", 282, -20, 5, _G.FlameUpOffset, function(v) _G.FlameUpOffset = v end, true)
+    createDropdown(scrollFlame, "Mode", 332, {"Hold", "Toggle"}, _G.FlameMode, function(v) _G.FlameMode = v flameStop() end)
+    createDropdown(scrollFlame, "Hit Part", 374, {"HumanoidRootPart", "Head", "UpperTorso", "LowerTorso"}, _G.FlameHitPart, function(v) _G.FlameHitPart = v end)
+end
+
+local footer = Instance.new("Frame")
+footer.Name = "Footer"
+footer.Size = UDim2.new(1, 0, 0, 35)
+footer.Position = UDim2.new(0, 0, 1, -35)
+footer.BackgroundColor3 = lightBlue
+footer.BorderSizePixel = 0
+footer.ZIndex = 2
+footer.Parent = cardContainer
+
+local footerCorner = Instance.new("UICorner")
+footerCorner.CornerRadius = UDim.new(0, 24)
+footerCorner.Parent = footer
+
+local footerSquareFix = Instance.new("Frame")
+footerSquareFix.Size = UDim2.new(1, 0, 0, 20)
+footerSquareFix.Position = UDim2.new(0, 0, 0, 0)
+footerSquareFix.BackgroundColor3 = lightBlue
+footerSquareFix.BorderSizePixel = 0
+footerSquareFix.ZIndex = 2
+footerSquareFix.Parent = footer
+
+
+local currentActivePanel = panelHomepage
+local isSwitching = false
+
+local function setPanelTransparency(panel, bgTransparency, textTransparency)
+    local tweenInfo = TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    TweenService:Create(panel, tweenInfo, {BackgroundTransparency = bgTransparency}):Play()
+    for _, desc in ipairs(panel:GetDescendants()) do
+        if desc:IsA("Frame") then
+            TweenService:Create(desc, tweenInfo, {BackgroundTransparency = bgTransparency}):Play()
+        elseif desc:IsA("TextLabel") or desc:IsA("TextButton") then
+            TweenService:Create(desc, tweenInfo, {TextTransparency = textTransparency}):Play()
+        end
+    end
+end
+
+local function setInstantTransparency(panel, bgTransparency, textTransparency)
+    panel.BackgroundTransparency = bgTransparency
+    for _, desc in ipairs(panel:GetDescendants()) do
+        if desc:IsA("Frame") then
+            desc.BackgroundTransparency = bgTransparency
+        elseif desc:IsA("TextLabel") or desc:IsA("TextButton") then
+            desc.TextTransparency = textTransparency
+        end
+    end
+end
+
+local function animateTabSwitch(targetPanel, targetButton)
+    if isSwitching or currentActivePanel == targetPanel then return end
+    isSwitching = true
+    tabHomepage.BackgroundColor3 = cardBase
+    tabCamlock.BackgroundColor3 = cardBase
+    tabSilentAim.BackgroundColor3 = cardBase
+    tabVisual.BackgroundColor3 = cardBase
+    tabChar.BackgroundColor3 = cardBase
+    tabHC.BackgroundColor3 = cardBase
+    tabFlame.BackgroundColor3 = cardBase
+    tabDev.BackgroundColor3 = cardBase
+    targetButton.BackgroundColor3 = white
+    if currentActivePanel then
+        setPanelTransparency(currentActivePanel, 1, 1)
+        task.wait(0.25)
+        currentActivePanel.Visible = false
+    end
+    setInstantTransparency(targetPanel, 1, 1)
+    targetPanel.Visible = true
+    setPanelTransparency(targetPanel, 0, 0)
+    currentActivePanel = targetPanel
+    task.delay(0.25, function() isSwitching = false end)
+end
+
+tabHomepage.MouseButton1Click:Connect(function() animateTabSwitch(panelHomepage, tabHomepage) end)
+tabCamlock.MouseButton1Click:Connect(function() animateTabSwitch(panelCamlock, tabCamlock) end)
+tabSilentAim.MouseButton1Click:Connect(function() animateTabSwitch(panelSilentAim, tabSilentAim) end)
+tabVisual.MouseButton1Click:Connect(function() animateTabSwitch(panelVisual, tabVisual) end)
+tabChar.MouseButton1Click:Connect(function() animateTabSwitch(panelChar, tabChar) end)
+tabHC.MouseButton1Click:Connect(function() animateTabSwitch(panelHC, tabHC) end)
+tabFlame.MouseButton1Click:Connect(function() animateTabSwitch(panelFlame, tabFlame) end)
+tabDev.MouseButton1Click:Connect(function() animateTabSwitch(panelDev, tabDev) end)
+
+setInstantTransparency(panelHomepage, 0, 0)
+panelHomepage.Visible = true
+tabHomepage.BackgroundColor3 = white
+currentActivePanel = panelHomepage
+
+local function isKnocked(character)
+    local bodyEffects = character:FindFirstChild("BodyEffects")
+    if bodyEffects and bodyEffects:FindFirstChild("K.O") then return bodyEffects["K.O"].Value end
+    return false
+end
+
+local function IsGrabbed(player)
+    return player and player.Character and player.Character:FindFirstChild('GRABBING_CONSTRAINT') ~= nil
+end
+
+local function getClosestPartToMouse(char)
+    local m = UserInputService:GetMouseLocation()
+    local nearestPart, nearestDist = nil, math.huge
+    local parts = {
+        "Head", "UpperTorso", "LowerTorso",
+        "LeftUpperArm", "LeftLowerArm", "LeftHand",
+        "RightUpperArm", "RightLowerArm", "RightHand",
+        "LeftUpperLeg", "LeftLowerLeg", "LeftFoot",
+        "RightUpperLeg", "RightLowerLeg", "RightFoot",
+        "HumanoidRootPart"
+    }
+    for _, name in ipairs(parts) do
+        local part = char:FindFirstChild(name)
+        if part then
+            local screenPos, onScreen = cam:WorldToViewportPoint(part.Position)
+            if onScreen then
+                local dist = (Vector2.new(screenPos.X, screenPos.Y) - Vector2.new(m.X, m.Y)).Magnitude
+                if dist < nearestDist then nearestDist = dist nearestPart = part end
+            end
+        end
+    end
+    return nearestPart
+end
+
+local function getTargetPosition(player, character)
+    if not character then return nil end
+    if _G.KnockCheck and isKnocked(character) then return nil end
+    if aimPart == "Closest Point" then
+        local part = getClosestPartToMouse(character)
+        if part then return part.Position end
+    else
+        local part = character:FindFirstChild(aimPart) or character:FindFirstChild("HumanoidRootPart")
+        if part then return part.Position end
+    end
+    return nil
+end
+
+local function getClosest()
+    local mousePos = Vector2.new(mouse.X, mouse.Y)
+    local best, bestDist = nil, _G.FOV_RADIUS
+    for _, v in pairs(Players:GetPlayers()) do
+        if v == Player or (_G.Whitelist and _G.Whitelist[v.UserId]) then continue end
+        local char = v.Character
+        if not char then continue end
+        local targetPos = getTargetPosition(v, char)
+        if not targetPos then continue end
+        local screenPos, onScreen = cam:WorldToScreenPoint(targetPos)
+        if onScreen then
+            local dist = (Vector2.new(screenPos.X, screenPos.Y) - mousePos).Magnitude
+            if dist < bestDist then
+                if _G.WallCheck then
+                    local ray = Ray.new(cam.CFrame.Position, (targetPos - cam.CFrame.Position).Unit * 500)
+                    local hit, _ = workspace:FindPartOnRayWithIgnoreList(ray, {Player.Character, cam})
+                    if hit and hit:IsDescendantOf(char) then bestDist = dist; best = targetPos end
+                else
+                    bestDist = dist; best = targetPos
+                end
+            end
+        end
+    end
+    return best
+end
+
+local handler, oldFunc = nil, nil
+pcall(function()
+    local modules = ReplicatedStorage:FindFirstChild("Modules")
+    if modules then
+        local gunHandler = modules:FindFirstChild("GunHandler")
+        if gunHandler then
+            handler = require(gunHandler)
+            if handler and handler.getAim then oldFunc = handler.getAim end
+        end
+    end
+end)
+
+if handler and oldFunc then
+    handler.getAim = function(origin, maxDist)
+        if not _G.SilentAimEnabled then return oldFunc(origin, maxDist) end
+        if _G.RevolverBypass then
+            local tool = Player.Character and Player.Character:FindFirstChildOfClass("Tool")
+            if tool and (tool.Name == "[Revolver]" or tool.Name == "Revolver") then return oldFunc(origin, maxDist) end
+        end
+        local targetPos = getClosest()
+        if targetPos then return (targetPos - origin).Unit, math.min((targetPos - origin).Magnitude, maxDist or 200) end
+        return oldFunc(origin, maxDist)
+    end
+end
+
+local function getKeyCode(keyName)
+    local keyMap = {
+        A = Enum.KeyCode.A, B = Enum.KeyCode.B, C = Enum.KeyCode.C,
+        D = Enum.KeyCode.D, E = Enum.KeyCode.E, F = Enum.KeyCode.F,
+        G = Enum.KeyCode.G, H = Enum.KeyCode.H, I = Enum.KeyCode.I,
+        J = Enum.KeyCode.J, K = Enum.KeyCode.K, L = Enum.KeyCode.L,
+        M = Enum.KeyCode.M, N = Enum.KeyCode.N, O = Enum.KeyCode.O,
+        P = Enum.KeyCode.P, Q = Enum.KeyCode.Q, R = Enum.KeyCode.R,
+        S = Enum.KeyCode.S, T = Enum.KeyCode.T, U = Enum.KeyCode.U,
+        V = Enum.KeyCode.V, W = Enum.KeyCode.W, X = Enum.KeyCode.X,
+        Y = Enum.KeyCode.Y, Z = Enum.KeyCode.Z,
+    }
+    return keyMap[keyName] or Enum.KeyCode[keyName] or Enum.KeyCode.V
+end
+
+local raycastParams = RaycastParams.new()
+raycastParams.FilterType = Enum.RaycastFilterType.Blacklist
+raycastParams.IgnoreWater = true
+
+local function isPartVisible(origin, targetPart, ignoreList)
+    if not origin or not targetPart then return false end
+    local direction = (targetPart.Position - origin).Unit
+    local distance = (targetPart.Position - origin).Magnitude
+    local filter = {Player.Character}
+    if ignoreList then for _, v in ipairs(ignoreList) do table.insert(filter, v) end end
+    raycastParams.FilterDescendantsInstances = filter
+    local result = workspace:Raycast(origin, direction * distance, raycastParams)
+    if not result then return true end
+    return result.Instance == targetPart or result.Instance:IsDescendantOf(targetPart.Parent)
+end
+
+local function GetClosestPointOnPart(Part, Scale)
+    local PartCFrame = Part.CFrame
+    local PartSize = Part.Size
+    local PartSizeTransformed = PartSize * (Scale / 2)
+    local MousePosition = UserInputService:GetMouseLocation()
+    local CurrentCamera = Workspace.CurrentCamera
+    local MouseRay = CurrentCamera:ViewportPointToRay(MousePosition.X, MousePosition.Y)
+    local Transformed = PartCFrame:PointToObjectSpace(MouseRay.Origin + (MouseRay.Direction * MouseRay.Direction:Dot(PartCFrame.Position - MouseRay.Origin)))
+    if mouse.Target == Part then return Vector3.new(mouse.Hit.X, mouse.Hit.Y, mouse.Hit.Z) end
+    return PartCFrame * Vector3.new(
+        math.clamp(Transformed.X, -PartSizeTransformed.X, PartSizeTransformed.X),
+        math.clamp(Transformed.Y, -PartSizeTransformed.Y, PartSizeTransformed.Y),
+        math.clamp(Transformed.Z, -PartSizeTransformed.Z, PartSizeTransformed.Z)
+    )
+end
+
+local function GetClosestPointOnPartBasic(Part)
+    if Part then
+        local MouseRay = mouse.UnitRay
+        MouseRay = MouseRay.Origin + (MouseRay.Direction * (Part.Position - MouseRay.Origin).Magnitude)
+        local Point = (MouseRay.Y >= (Part.Position - Part.Size / 2).Y and MouseRay.Y <= (Part.Position + Part.Size / 2).Y) and (Part.Position + Vector3.new(0, -Part.Position.Y + MouseRay.Y, 0)) or Part.Position
+        local Check = RaycastParams.new()
+        Check.FilterType = Enum.RaycastFilterType.Whitelist
+        Check.FilterDescendantsInstances = {Part}
+        local Ray = Workspace:Raycast(MouseRay, (Point - MouseRay), Check)
+        if mouse.Target == Part then return mouse.Hit.Position end
+        if Ray then return Ray.Position else return mouse.Hit.Position end
+    end
+end
+
+local function GetCamlockHitPosition(Target)
+    if not Target or not Target.Character then return nil end
+    local Character = Target.Character
+    local Humanoid = Character:FindFirstChild("Humanoid")
+    if not Humanoid then return nil end
+    local NearestPart = getClosestPartToMouse(Character)
+    if not NearestPart then return nil end
+    local HitPosition
+    if _G.CamlockHitPart == "Closest Point" then
+        if _G.CamlockClosestPointMode == "Default" then
+            HitPosition = GetClosestPointOnPart(NearestPart, _G.CamlockClosestPointScale)
+        else
+            HitPosition = GetClosestPointOnPartBasic(NearestPart)
+        end
+    elseif _G.CamlockHitPart == "Closest Part" then
+        HitPosition = NearestPart.Position
+    else
+        local part = Character:FindFirstChild(_G.CamlockHitPart)
+        HitPosition = part and part.Position
+    end
+    if not HitPosition then return nil end
+    if _G.CamlockPredictionEnabled then
+        local RootPart = Character:FindFirstChild("HumanoidRootPart")
+        if RootPart then
+            local Velocity = RootPart.Velocity
+            local PredictionVector = Vector3.new(_G.CamlockPredictionX, _G.CamlockPredictionY, _G.CamlockPredictionZ)
+            HitPosition = HitPosition + Velocity * PredictionVector
+        end
+    end
+    return HitPosition
+end
+
+local function GetBestCamlockTarget()
+    local Closest = nil
+    local Distance = _G.CamlockFOVRadius > 0 and _G.CamlockFOVRadius or math.huge
+    local MousePosition = UserInputService:GetMouseLocation()
+    for _, targetPlayer in ipairs(Players:GetPlayers()) do
+        if targetPlayer == Player then continue end
+        if not targetPlayer.Character then continue end
+        local Character = targetPlayer.Character
+        local HumanoidRootPart = Character:FindFirstChild("HumanoidRootPart")
+        if not HumanoidRootPart then continue end
+        local Position, OnScreen = cam:WorldToViewportPoint(HumanoidRootPart.Position)
+        if not OnScreen then continue end
+        if _G.CamlockConditionsForceField and Character:FindFirstChild("Forcefield") then continue end
+        if _G.CamlockConditionsVisible then
+            local localHead = Player.Character and Player.Character:FindFirstChild("Head")
+            if localHead and not isPartVisible(localHead.Position, HumanoidRootPart, {Character}) then continue end
+        end
+        if _G.CamlockConditionsCarried and IsGrabbed(targetPlayer) then continue end
+        if _G.CamlockConditionsKnocked and isKnocked(Character) then continue end
+        if _G.CamlockConditionsSelfKnocked and isKnocked(Player.Character) then continue end
+        local Magnitude = (Vector2.new(Position.X, Position.Y) - MousePosition).Magnitude
+        if Magnitude < Distance then Closest = targetPlayer Distance = Magnitude end
+    end
+    return Closest
+end
+
+local Camlock = { Target = nil, Active = false, Connection = nil }
+
+local function IsHoldingGun()
+    local char = Player.Character
+    if not char then return false end
+    local tool = char:FindFirstChildOfClass("Tool")
+    if not tool then return false end
+    if tool:FindFirstChild("Ammo") then return true end
+    if tool:FindFirstChild("Magazine") then return true end
+    local gunModule = ReplicatedStorage:FindFirstChild("Modules")
+    if gunModule then
+        local gunHandler = gunModule:FindFirstChild("GunHandler")
+        if gunHandler then
+            local success, module = pcall(function() return require(gunHandler) end)
+            if success and module and module.getGun then
+                local success2, gun = pcall(function() return module.getGun(tool) end)
+                if success2 and gun then return true end
+            end
+        end
+    end
+    return false
+end
+
+local function UpdateCamlock()
+    if not _G.CamlockEnabled then
+        Camlock.Active = false
+        Camlock.Target = nil
+        return
+    end
+    if _G.CamlockAutoToggle then
+        if not IsHoldingGun() then
+            Camlock.Active = false
+            Camlock.Target = nil
+            return
+        end
+        if not Camlock.Active or not Camlock.Target or not Camlock.Target.Character then
+            local target = GetBestCamlockTarget()
+            if target then
+                Camlock.Target = target
+                Camlock.Active = true
+            else
+                Camlock.Active = false
+                Camlock.Target = nil
+            end
+            return
+        end
+    else
+        if not Camlock.Active then return end
+    end
+    if not Camlock.Active then return end
+    if not Camlock.Target or not Camlock.Target.Character then Camlock.Active = false return end
+    local Character = Camlock.Target.Character
+    if not Character:FindFirstChild("HumanoidRootPart") then Camlock.Active = false return end
+    if _G.CamlockConditionsForceField and Character:FindFirstChild("Forcefield") then return end
+    if _G.CamlockConditionsKnocked and isKnocked(Character) then return end
+    if _G.CamlockConditionsSelfKnocked and isKnocked(Player.Character) then return end
+    if _G.CamlockConditionsCarried and IsGrabbed(Camlock.Target) then return end
+    local HitPosition = GetCamlockHitPosition(Camlock.Target)
+    if not HitPosition then return end
+    local Smoothing = _G.CamlockSmoothness
+    if _G.CamlockPullStrengthEnabled then
+        local RootPart = Character:FindFirstChild("HumanoidRootPart")
+        if RootPart then
+            local VelocityMagnitude = RootPart.Velocity.Magnitude
+            if VelocityMagnitude > 15 then Smoothing = _G.CamlockPullStrengthMoveValue
+            else Smoothing = _G.CamlockPullStrengthBaseValue end
+        end
+    end
+    local EasedSmoothing = TweenService:GetValue(Smoothing, Enum.EasingStyle[_G.CamlockEasingStyle], Enum.EasingDirection[_G.CamlockEasingDirection])
+    cam.CFrame = cam.CFrame:Lerp(CFrame.new(cam.CFrame.Position, HitPosition), EasedSmoothing)
+end
+
+local function EnableCamlock()
+    if not _G.CamlockEnabled then return end
+    local target = GetBestCamlockTarget()
+    if target then
+        Camlock.Target = target
+        Camlock.Active = true
+        if not Camlock.Connection then Camlock.Connection = RunService.RenderStepped:Connect(UpdateCamlock) end
+    end
+end
+
+DisableCamlock = function()
+    Camlock.Active = false
+    Camlock.Target = nil
+end
+
+if not Camlock.Connection then Camlock.Connection = RunService.RenderStepped:Connect(UpdateCamlock) end
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if _G.CamlockEnabled and not _G.CamlockAutoToggle then
+        local camlockKey = getKeyCode(_G.CamlockToggleKey)
+        if input.KeyCode == camlockKey then
+            if _G.CamlockMode == "Toggle" then
+                if Camlock.Active then DisableCamlock() else EnableCamlock() end
+            elseif _G.CamlockMode == "Hold" then EnableCamlock() end
+        end
+    end
+    if _G.CamlockEnabled and _G.CamlockUseRMB and not _G.CamlockAutoToggle then
+        if input.UserInputType == Enum.UserInputType.MouseButton2 then
+            if _G.CamlockMode == "Toggle" then
+                if Camlock.Active then DisableCamlock() else EnableCamlock() end
+            elseif _G.CamlockMode == "Hold" then EnableCamlock() end
+        end
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if _G.CamlockEnabled and not _G.CamlockAutoToggle then
+        local camlockKey = getKeyCode(_G.CamlockToggleKey)
+        if input.KeyCode == camlockKey and _G.CamlockMode == "Hold" then DisableCamlock() end
+    end
+    if _G.CamlockEnabled and _G.CamlockUseRMB and not _G.CamlockAutoToggle then
+        if input.UserInputType == Enum.UserInputType.MouseButton2 and _G.CamlockMode == "Hold" then DisableCamlock() end
+    end
+end)
+
+Players.PlayerRemoving:Connect(function(targetPlayer)
+    if Camlock.Target == targetPlayer then DisableCamlock() end
+end)
+
+Player.CharacterAdded:Connect(function()
+    DisableCamlock()
+end)
+
+pcall(function()
+local _0x9ba38e
+_0x9ba38e = hookfunction(math.random, function(...)
+    local args = {...}
+    if checkcaller() then return _0x9ba38e(...) end
+    if (#args == 0) or (args[1] == -0.05 and args[2] == 0.05) or (args[1] == -0.1) or (args[1] == -0.05) then
+        return _0x9ba38e(...) * (_G.BulletSpreadAmount / 100)
+    end
+    return _0x9ba38e(...)
+end)
+end)
+
+
+do
+    local card = cardContainer
+    local vpSize = function()
+        local c = workspace.CurrentCamera
+        return c and c.ViewportSize or Vector2.new(1280, 720)
+    end
+
+    local uiScale = Instance.new("UIScale")
+    uiScale.Parent = card
+    local function fit()
+        local vp = vpSize()
+        local f = math.clamp(math.min((vp.X - 16) / 580, (vp.Y - 16) / 450, 1), 0.3, 1)
+        local us = card:GetAttribute("UserScale") or 1
+        uiScale.Scale = math.clamp(f * us, 0.25, 1.6)
+    end
+    card:SetAttribute("UserScale", 1)
+    card:GetAttributeChangedSignal("UserScale"):Connect(fit)
+    fit()
+    if workspace.CurrentCamera then
+        workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(fit)
+    end
+
+    local function makeDraggable(handle, target, onTap)
+        local drag, moved, startIn, startC = false, false, nil, nil
+        handle.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                drag, moved = true, false
+                startIn = Vector2.new(input.Position.X, input.Position.Y)
+                startC = target.AbsolutePosition + target.AbsoluteSize * 0.5
+                input.Changed:Connect(function()
+                    if input.UserInputState == Enum.UserInputState.End then
+                        if drag and not moved and onTap then onTap() end
+                        drag = false
+                    end
+                end)
+            end
+        end)
+        UserInputService.InputChanged:Connect(function(input)
+            if drag and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                local d = Vector2.new(input.Position.X, input.Position.Y) - startIn
+                if d.Magnitude > 6 then moved = true end
+                if moved then
+                    local vp = vpSize()
+                    local c = startC + d
+                    target.Position = UDim2.new(math.clamp(c.X / vp.X, 0, 1), 0, math.clamp(c.Y / vp.Y, 0, 1), 0)
+                end
+            end
+        end)
+        UserInputService.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                drag = false
+            end
+        end)
+    end
+
+    makeDraggable(header, card)
+    makeDraggable(navTabs, card)
+    makeDraggable(footer, card)
+
+    local function setOpen(v)
+        card.Visible = v
+        bearSound()
+    end
+
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Name = "CloseButton"
+    closeBtn.Size = UDim2.new(0, 28, 0, 28)
+    closeBtn.AnchorPoint = Vector2.new(1, 0)
+    closeBtn.Position = UDim2.new(1, -10, 0, 16)
+    closeBtn.BackgroundColor3 = white
+    closeBtn.Text = "X"
+    closeBtn.TextColor3 = deepBlue
+    closeBtn.Font = Enum.Font.FredokaOne
+    closeBtn.TextSize = 15
+    closeBtn.AutoButtonColor = true
+    closeBtn.ZIndex = 9
+    closeBtn.Parent = header
+    local cc = Instance.new("UICorner")
+    cc.CornerRadius = UDim.new(1, 0)
+    cc.Parent = closeBtn
+    closeBtn.Activated:Connect(function() setOpen(false) end)
+
+
+    do
+        local fb = Instance.new("TextButton")
+        fb.Name = "FlameButton"
+        fb.Size = UDim2.new(0, 56, 0, 56)
+        fb.AnchorPoint = Vector2.new(0.5, 0.5)
+        fb.Position = UDim2.new(0.86, 0, 0.55, 0)
+        fb.BackgroundColor3 = white
+        fb.Text = "lock"
+        fb.TextColor3 = deepBlue
+        fb.Font = customFont
+        fb.TextSize = 16
+        fb.AutoButtonColor = false
+        fb.Visible = false
+        fb.ZIndex = 50
+        fb.Parent = screenGui
+        local fc = Instance.new("UICorner")
+        fc.CornerRadius = UDim.new(1, 0)
+        fc.Parent = fb
+        local fs = Instance.new("UIStroke")
+        fs.Color = lightBlue
+        fs.Thickness = 3
+        fs.Parent = fb
+        fb.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+                NYM.flameTrigger(true)
+            end
+        end)
+        fb.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+                if _G.FlameMode == "Hold" then NYM.flameTrigger(false) end
+            end
+        end)
+        NYM.flameBtn = fb
+    end
+
+    UserInputService.InputBegan:Connect(function(input, gp)
+        if gp then return end
+        if input.KeyCode == Enum.KeyCode.RightShift then setOpen(not card.Visible) end
+    end)
+
+    local box = Instance.new("Frame")
+    box.Name = "ScaleControls"
+    box.Size = UDim2.new(0, 100, 0, 24)
+    box.AnchorPoint = Vector2.new(0, 0.5)
+    box.Position = UDim2.new(0, 16, 0.5, 0)
+    box.BackgroundTransparency = 1
+    box.ZIndex = 6
+    box.Parent = footer
+    local function mk(txt, x, w)
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.new(0, w, 1, 0)
+        b.Position = UDim2.new(0, x, 0, 0)
+        b.BackgroundColor3 = white
+        b.Text = txt
+        b.TextColor3 = deepBlue
+        b.Font = Enum.Font.FredokaOne
+        b.TextSize = 14
+        b.ZIndex = 7
+        b.Parent = box
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0, 8)
+        c.Parent = b
+        return b
+    end
+    local minus = mk("-", 0, 28)
+    local lbl = mk("100%", 30, 40)
+    local plus = mk("+", 72, 28)
+    lbl.TextSize = 11
+    lbl.AutoButtonColor = false
+    local function setUS(v)
+        v = math.clamp(math.floor(v * 100 + 0.5) / 100, 0.5, 1.6)
+        card:SetAttribute("UserScale", v)
+        lbl.Text = math.floor(v * 100 + 0.5) .. "%"
+    end
+    minus.Activated:Connect(function() setUS((card:GetAttribute("UserScale") or 1) - 0.1) end)
+    plus.Activated:Connect(function() setUS((card:GetAttribute("UserScale") or 1) + 0.1) end)
+    lbl.Activated:Connect(function() setUS(1) end)
+end
+
+-- clock, greeting, shutdown
+do
+    local function fmt()
+        local t = os.date("%I:%M %p"):gsub("^0", "")
+        return t, os.date("%a %b %d")
+    end
+
+    local greet = Instance.new("TextLabel")
+    greet.Name = "Greeting"
+    greet.Size = UDim2.new(1, -140, 0, 24)
+    greet.Position = UDim2.new(0.5, 0, 0, 66)
+    greet.AnchorPoint = Vector2.new(0.5, 0)
+    greet.BackgroundTransparency = 1
+    greet.TextColor3 = deepBlue
+    greet.Font = customFont
+    greet.TextSize = 16
+    greet.ZIndex = 6
+    greet.Parent = panelHomepage
+
+    local clock = Instance.new("TextLabel")
+    clock.Name = "FooterClock"
+    clock.Size = UDim2.new(0, 120, 0, 20)
+    clock.AnchorPoint = Vector2.new(1, 0.5)
+    clock.Position = UDim2.new(1, -16, 0.5, 0)
+    clock.BackgroundTransparency = 1
+    clock.TextColor3 = textBlue
+    clock.Font = customFont
+    clock.TextSize = 13
+    clock.TextXAlignment = Enum.TextXAlignment.Right
+    clock.ZIndex = 6
+    clock.Parent = footer
+
+    local function refresh()
+        local t, d = fmt()
+        clock.Text = t .. "  " .. d
+        greet.Text = "hello, " .. tostring(Player.DisplayName) .. "  |  " .. t
+    end
+    refresh()
+    task.spawn(function()
+        while not NYM.dead and screenGui.Parent do
+            refresh()
+            task.wait(1)
+        end
+    end)
+
+    local sd = Instance.new("TextButton")
+    sd.Name = "Shutdown"
+    sd.Size = UDim2.new(0, 150, 0, 32)
+    sd.AnchorPoint = Vector2.new(0.5, 1)
+    sd.Position = UDim2.new(0.5, 0, 1, -10)
+    sd.BackgroundColor3 = deepBlue
+    sd.Text = "shutdown"
+    sd.TextColor3 = white
+    sd.Font = customFont
+    sd.TextSize = 16
+    sd.AutoButtonColor = true
+    sd.ZIndex = 8
+    sd.Parent = panelHomepage
+    local sc = Instance.new("UICorner")
+    sc.CornerRadius = UDim.new(0, 16)
+    sc.Parent = sd
+
+    local armed = false
+    sd.Activated:Connect(function()
+        if not armed then
+            armed = true
+            sd.Text = "tap again to confirm"
+            task.delay(3, function()
+                if armed and not NYM.dead then
+                    armed = false
+                    sd.Text = "shutdown"
+                end
+            end)
+            return
+        end
+        NYM.dead = true
+        _G.SilentAimEnabled = false
+        _G.CamlockEnabled = false
+        _G.ShowFOV = false
+        _G.BulletSpreadAmount = 100
+        pcall(DisableCamlock)
+        for _, fn in ipairs(NYM.hooks) do pcall(fn) end
+        pcall(function() if handler and oldFunc then handler.getAim = oldFunc end end)
+        for _, c in ipairs(NYM_CONNS) do pcall(function() c:Disconnect() end) end
+        pcall(function() if _G.BearClearStop then _G.BearClearStop() end end)
+        screenGui:Destroy()
+    end)
+end
+bearSound()
